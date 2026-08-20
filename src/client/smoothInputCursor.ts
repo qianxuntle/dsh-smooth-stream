@@ -12,18 +12,24 @@ type RuntimeWindow = Window & {
 }
 
 const CSS = [
-  '[data-composer-card] textarea{caret-color:transparent!important}',
-  '[data-composer-card] textarea::placeholder{transition:opacity .2s ease}',
-  '[data-composer-card] textarea:focus::placeholder{opacity:.4}',
+  '[data-composer-card] textarea,[data-question-key] input[type=text]{caret-color:transparent!important}',
+  '[data-composer-card] textarea::placeholder,[data-question-key] input[type=text]::placeholder{transition:opacity .2s ease}',
+  '[data-composer-card] textarea:focus::placeholder,[data-question-key] input[type=text]:focus::placeholder{opacity:.4}',
   '@keyframes dshCursorBlink{0%,100%{opacity:1}50%{opacity:0}}',
   '.dsh-gcursor{position:fixed;pointer-events:none;width:2px;background:var(--dsw-alias-brand-primary);border-radius:1px;z-index:999;height:1.2em;animation:dshCursorBlink 1s step-end infinite;transition:left .06s linear,top .03s linear;will-change:left,top}',
   '.dsh-gcursor.dsh-active{animation:none!important;opacity:1!important}',
   '.dsh-gcursor.dsh-hidden{animation:none!important;opacity:0!important}',
 ].join('\n')
 
-function textareaOf(event: Event): HTMLTextAreaElement | undefined {
-  if (!(event.target instanceof HTMLTextAreaElement)) return undefined
-  return event.target.closest('[data-composer-card]') ? event.target : undefined
+function textareaOf(event: Event): HTMLTextAreaElement | HTMLInputElement | undefined {
+  const target = event.target
+  if (target instanceof HTMLTextAreaElement) {
+    return target.closest('[data-composer-card]') ? target : undefined
+  }
+  if (target instanceof HTMLInputElement && (target.type === 'text' || target.type === 'search' || target.type === 'email' || target.type === 'url')) {
+    return target.closest('[data-question-key]') ? target : undefined
+  }
+  return undefined
 }
 
 /** Restore the locally customised smooth input caret. */
@@ -39,7 +45,7 @@ export function installSmoothInputCursor(): () => void {
   if (!style.isConnected) document.head.appendChild(style)
 
   let cursor: HTMLDivElement | undefined
-  let activeTextarea: HTMLTextAreaElement | undefined
+  let activeTextarea: HTMLTextAreaElement | HTMLInputElement | undefined
   let frame = 0
   let idleTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -52,7 +58,7 @@ export function installSmoothInputCursor(): () => void {
     return cursor
   }
 
-  const calculatePosition = (textarea: HTMLTextAreaElement) => {
+  const calculatePosition = (textarea: HTMLTextAreaElement | HTMLInputElement) => {
     const rect = textarea.getBoundingClientRect()
     const computed = getComputedStyle(textarea)
     const fontSize = computed.fontSize
@@ -65,9 +71,10 @@ export function installSmoothInputCursor(): () => void {
     const paddingRight = Number.parseFloat(computed.paddingRight) || 0
     const contentWidth = textarea.clientWidth - paddingLeft - paddingRight
     const selection = textarea.selectionStart ?? 0
+    const isInput = textarea instanceof HTMLInputElement
 
     const mirror = document.createElement('div')
-    mirror.style.cssText = `position:absolute;visibility:hidden;white-space:pre-wrap;word-wrap:break-word;overflow:hidden;font:${fontSize} ${fontFamily};line-height:${lineHeight}px;padding:0;border:0;margin:0;width:${contentWidth}px`
+    mirror.style.cssText = `position:absolute;visibility:hidden;${isInput ? 'white-space:pre' : 'white-space:pre-wrap;word-wrap:break-word;overflow:hidden;width:' + contentWidth + 'px'};font:${fontSize} ${fontFamily};line-height:${lineHeight}px;padding:0;border:0;margin:0`
     mirror.textContent = textarea.value.substring(0, selection)
     const marker = document.createElement('span')
     marker.textContent = '\u200b'
@@ -98,7 +105,7 @@ export function installSmoothInputCursor(): () => void {
       return
     }
     const position = calculatePosition(activeTextarea)
-    const scrollPort = activeTextarea.closest<HTMLElement>('[data-input-scroll]')
+    const scrollPort = activeTextarea.closest<HTMLElement>('[data-input-scroll], [data-question-scroll]')
     const clip = scrollPort?.getBoundingClientRect()
     if (
       !Number.isFinite(position.x) || !Number.isFinite(position.y)
