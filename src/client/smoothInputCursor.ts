@@ -48,6 +48,8 @@ export function installSmoothInputCursor(): () => void {
   let activeTextarea: HTMLTextAreaElement | HTMLInputElement | undefined
   let frame = 0
   let idleTimer: ReturnType<typeof setTimeout> | undefined
+  let driftTimer: ReturnType<typeof setInterval> | undefined
+  let lastSignature: string | undefined
 
   const getCursor = (): HTMLDivElement => {
     if (!cursor) {
@@ -96,8 +98,12 @@ export function installSmoothInputCursor(): () => void {
     }
   }
 
+  const signatureOf = (textarea: HTMLTextAreaElement | HTMLInputElement): string =>
+    `${textarea.value.length}:${textarea.selectionStart ?? 0}`
+
   const updateCursor = (): void => {
     if (!activeTextarea) return
+    lastSignature = signatureOf(activeTextarea)
     const caret = getCursor()
     if (!activeTextarea.isConnected || document.activeElement !== activeTextarea || !activeTextarea.matches(':focus')) {
       caret.classList.add('dsh-hidden')
@@ -162,6 +168,9 @@ export function installSmoothInputCursor(): () => void {
   const onViewportMove = (): void => {
     if (activeTextarea) scheduleUpdate()
   }
+  const onSelectionChange = (): void => {
+    if (activeTextarea) scheduleUpdate()
+  }
 
   document.addEventListener('input', onInput, true)
   document.addEventListener('keyup', onCaretMove, true)
@@ -170,7 +179,14 @@ export function installSmoothInputCursor(): () => void {
   document.addEventListener('focus', onFocus, true)
   document.addEventListener('blur', onBlur, true)
   document.addEventListener('scroll', onViewportMove, true)
+  document.addEventListener('selectionchange', onSelectionChange)
   window.addEventListener('resize', onViewportMove)
+  // Drift guard: a programmatic value clear (e.g. after sending a message)
+  // fires no input/key event; poll the caret signature while a textarea is
+  // active and reposition when it changed without an event.
+  driftTimer = setInterval(() => {
+    if (activeTextarea && signatureOf(activeTextarea) !== lastSignature) scheduleUpdate()
+  }, 300)
 
   const runtime: SmoothCursorRuntime = {
     dispose: () => {
@@ -181,9 +197,11 @@ export function installSmoothInputCursor(): () => void {
       document.removeEventListener('focus', onFocus, true)
       document.removeEventListener('blur', onBlur, true)
       document.removeEventListener('scroll', onViewportMove, true)
+      document.removeEventListener('selectionchange', onSelectionChange)
       window.removeEventListener('resize', onViewportMove)
       cancelAnimationFrame(frame)
       if (idleTimer !== undefined) clearTimeout(idleTimer)
+      if (driftTimer !== undefined) clearInterval(driftTimer)
       cursor?.remove()
       style.remove()
       if (runtimeWindow[RUNTIME_KEY] === runtime) delete runtimeWindow[RUNTIME_KEY]
