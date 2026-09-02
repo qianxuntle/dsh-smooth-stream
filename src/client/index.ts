@@ -1,11 +1,11 @@
 import { createElement, useSyncExternalStore, type ComponentType } from 'react'
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: the connection Context merge and the plugins section's SlotMap
 // entry ('settings.plugin.item').
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
-import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { TypewriterAssistantNodeView } from './TypewriterAssistantNodeView.tsx'
 import { wrapFollowNodeView, type FollowWrapProps } from './TypewriterToolNodeView.tsx'
 import { SmoothStreamCard } from './SmoothStreamCard.tsx'
@@ -280,35 +280,47 @@ export function apply(ctx: ClientContext): void {
     })
   }
   ctx.slots.inject('conversation.chat.node', () => {
-    let releaseTakeover: (() => void) | undefined
+    // Deferred by a microtask: the Harness split-chat client mutates the slot
+    // map while inject callbacks are still running, and a synchronous
+    // register() from inside the callback re-enters the host's slot iteration.
+    let active = true
+    let cleanup = (): void => {}
+    queueMicrotask(() => {
+      if (!active) return
+      let releaseTakeover: (() => void) | undefined
 
-    const syncTakeover = (): void => {
-      if (!settings.takeoverEnabled()) {
+      const syncTakeover = (): void => {
+        if (!settings.takeoverEnabled()) {
+          releaseTakeover?.()
+          releaseTakeover = undefined
+          return
+        }
+        if (releaseTakeover !== undefined) return
+        const unwrap = wrapAgentChatRows(ctx, useControlScroll)
+        const unshadow = ctx.slots.register({
+          name: 'conversation.chat.node',
+          key: 'assistant-step',
+          priority: -100,
+          locale: 'chat',
+          registrant: 'dsh-smooth-stream',
+        }, configured)
+        releaseTakeover = () => {
+          // Stop observing slot changes before the shadow entry is removed.
+          unwrap()
+          unshadow()
+        }
+      }
+
+      const unsubscribe = settings.subscribe(syncTakeover)
+      syncTakeover()
+      cleanup = () => {
+        unsubscribe()
         releaseTakeover?.()
-        releaseTakeover = undefined
-        return
       }
-      if (releaseTakeover !== undefined) return
-      const unwrap = wrapAgentChatRows(ctx, useControlScroll)
-      const unshadow = ctx.slots.register({
-        name: 'conversation.chat.node',
-        key: 'assistant-step',
-        priority: -100,
-        locale: 'conversation',
-        registrant: 'dsh-smooth-stream',
-      }, configured)
-      releaseTakeover = () => {
-        // Stop observing slot changes before the shadow entry is removed.
-        unwrap()
-        unshadow()
-      }
-    }
-
-    const unsubscribe = settings.subscribe(syncTakeover)
-    syncTakeover()
+    })
     return () => {
-      unsubscribe()
-      releaseTakeover?.()
+      active = false
+      cleanup()
     }
   })
 }

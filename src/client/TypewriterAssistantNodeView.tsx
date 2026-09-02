@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react'
 import { IconThinkOutline14, JsonBlock, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
-import { ImageGallery, type ImageLoader, type MessageImageLabels } from '@deepseek-ai/dsh-client-ui-attachment'
-import type { ChatNodeViewProps, TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ChatNodeViewProps, TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { AnimatedDisclosure } from './AnimatedDisclosure.tsx'
 import { notifyFollowCommit } from './teleprompterGlide.ts'
 import { useSmoothStreamContent, type StreamSmoothingPreset } from './useSmoothStreamContent.ts'
@@ -399,20 +398,6 @@ function AnimatedMarkdownText({
   )
 }
 
-function imageLabels(t: AssistantProps['t']): MessageImageLabels {
-  return {
-    image: t('image.label'),
-    open: t('image.openOriginal'),
-    openNamed: label => t('image.openOriginalLabel', { label }),
-    loading: t('image.loading'),
-    loadFailed: t('image.loadFailed'),
-    lightbox: {
-      dialog: t('image.preview'),
-      close: t('image.closePreview'),
-    },
-  }
-}
-
 /**
  * Apply searchable hidden state without unmounting a stable subtree — the
  * Host's completion fold hides the answer-inline reasoning this way, so the
@@ -605,7 +590,7 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   node,
   useTurnData,
   openFile,
-  loadImage,
+  renderMessageImages,
   fileMentions,
   turnProcess,
   t,
@@ -673,9 +658,6 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     code: { copyLabel: t('copy'), copiedLabel: t('copied') },
     footnotes: t('markdown.footnotes'),
   }), [t])
-  const imageLoader: ImageLoader = loadImage ?? (async () => {
-    throw new Error(t('image.serviceUnavailable'))
-  })
   const hasVisible = streaming
     || data.status === 'interrupted'
     || data.blocks.some(block => block.kind !== 'tool-call')
@@ -743,7 +725,10 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
           index += 1
         }
         rendered.push(
-          <ImageGallery key={start} images={group} load={imageLoader} align="start" labels={imageLabels(t)} />,
+          <span key={start}>{renderMessageImages({
+            images: group.map(({ attachment }) => ({ attachment })),
+            align: 'start',
+          })}</span>,
         )
         break
       }

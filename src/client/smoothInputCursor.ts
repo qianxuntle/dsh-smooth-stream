@@ -12,7 +12,7 @@ type RuntimeWindow = Window & {
 }
 
 const CSS = [
-  '[data-composer-card] textarea,[data-question-key] input[type=text]{caret-color:transparent!important}',
+  '[data-composer-card] textarea,[data-composer-input][contenteditable=true],[data-question-key] input[type=text]{caret-color:transparent!important}',
   '[data-composer-card] textarea::placeholder,[data-question-key] input[type=text]::placeholder{transition:opacity .2s ease}',
   '[data-composer-card] textarea:focus::placeholder,[data-question-key] input[type=text]:focus::placeholder{opacity:.4}',
   '@keyframes dshCursorBlink{0%,100%{opacity:1}50%{opacity:0}}',
@@ -21,13 +21,18 @@ const CSS = [
   '.dsh-gcursor.dsh-hidden{animation:none!important;opacity:0!important}',
 ].join('\n')
 
-function textareaOf(event: Event): HTMLTextAreaElement | HTMLInputElement | undefined {
+type CursorTarget = HTMLTextAreaElement | HTMLInputElement | HTMLElement
+
+function targetOf(event: Event): CursorTarget | undefined {
   const target = event.target
   if (target instanceof HTMLTextAreaElement) {
     return target.closest('[data-composer-card]') ? target : undefined
   }
   if (target instanceof HTMLInputElement && (target.type === 'text' || target.type === 'search' || target.type === 'email' || target.type === 'url')) {
     return target.closest('[data-question-key]') ? target : undefined
+  }
+  if (target instanceof Element) {
+    return target.closest<HTMLElement>('[data-composer-input][contenteditable="true"]') ?? undefined
   }
   return undefined
 }
@@ -45,7 +50,7 @@ export function installSmoothInputCursor(): () => void {
   if (!style.isConnected) document.head.appendChild(style)
 
   let cursor: HTMLDivElement | undefined
-  let activeTextarea: HTMLTextAreaElement | HTMLInputElement | undefined
+  let activeTarget: CursorTarget | undefined
   let frame = 0
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   let driftTimer: ReturnType<typeof setInterval> | undefined
@@ -60,9 +65,41 @@ export function installSmoothInputCursor(): () => void {
     return cursor
   }
 
-  const calculatePosition = (textarea: HTMLTextAreaElement | HTMLInputElement) => {
-    const rect = textarea.getBoundingClientRect()
-    const computed = getComputedStyle(textarea)
+  const contentEditablePosition = (editor: HTMLElement) => {
+    const selection = window.getSelection()
+    if (!selection?.isCollapsed || selection.rangeCount === 0) return undefined
+    const range = selection.getRangeAt(0)
+    if (!editor.contains(range.startContainer)) return undefined
+
+    const computed = getComputedStyle(editor)
+    const parsedFontSize = Number.parseFloat(computed.fontSize)
+    const lineHeight = Number.parseFloat(computed.lineHeight) || parsedFontSize * 1.2
+    const cursorHeight = parsedFontSize * 1.05
+    const editorRect = editor.getBoundingClientRect()
+    const rangeRects = range.getClientRects()
+    const rangeRect = rangeRects.length > 0 ? rangeRects[rangeRects.length - 1] : range.getBoundingClientRect()
+    const paddingTop = Number.parseFloat(computed.paddingTop) || 0
+    const paddingLeft = Number.parseFloat(computed.paddingLeft) || 0
+    const x = rangeRect && Number.isFinite(rangeRect.left) && (rangeRect.width > 0 || rangeRect.height > 0)
+      ? rangeRect.left
+      : editorRect.left + paddingLeft
+    const lineTop = rangeRect && Number.isFinite(rangeRect.top) && (rangeRect.width > 0 || rangeRect.height > 0)
+      ? rangeRect.top
+      : editorRect.top + paddingTop
+    const markerHeight = rangeRect?.height || lineHeight
+    return {
+      x: Math.round(x * 10) / 10,
+      y: Math.round((lineTop + (markerHeight - cursorHeight) / 2 + CARET_VISUAL_OFFSET_Y_PX) * 10) / 10,
+      height: cursorHeight,
+    }
+  }
+
+  const calculatePosition = (target: CursorTarget) => {
+    if (!(target instanceof HTMLTextAreaElement) && !(target instanceof HTMLInputElement)) {
+      return contentEditablePosition(target)
+    }
+    const rect = target.getBoundingClientRect()
+    const computed = getComputedStyle(target)
     const fontSize = computed.fontSize
     const fontFamily = computed.fontFamily
     const parsedFontSize = Number.parseFloat(fontSize)
@@ -71,13 +108,13 @@ export function installSmoothInputCursor(): () => void {
     const paddingTop = Number.parseFloat(computed.paddingTop) || 0
     const paddingLeft = Number.parseFloat(computed.paddingLeft) || 0
     const paddingRight = Number.parseFloat(computed.paddingRight) || 0
-    const contentWidth = textarea.clientWidth - paddingLeft - paddingRight
-    const selection = textarea.selectionStart ?? 0
-    const isInput = textarea instanceof HTMLInputElement
+    const contentWidth = target.clientWidth - paddingLeft - paddingRight
+    const selection = target.selectionStart ?? 0
+    const isInput = target instanceof HTMLInputElement
 
     const mirror = document.createElement('div')
     mirror.style.cssText = `position:absolute;visibility:hidden;${isInput ? 'white-space:pre' : 'white-space:pre-wrap;word-wrap:break-word;overflow:hidden;width:' + contentWidth + 'px'};font:${fontSize} ${fontFamily};line-height:${lineHeight}px;padding:0;border:0;margin:0`
-    mirror.textContent = textarea.value.substring(0, selection)
+    mirror.textContent = target.value.substring(0, selection)
     const marker = document.createElement('span')
     marker.textContent = '\u200b'
     mirror.appendChild(marker)
@@ -87,8 +124,8 @@ export function installSmoothInputCursor(): () => void {
     const mirrorRect = mirror.getBoundingClientRect()
     const markerHeight = markerRect.height || lineHeight
     const cursorOffsetY = (markerHeight - cursorHeight) / 2
-    const x = rect.left + paddingLeft + markerRect.left - mirrorRect.left - textarea.scrollLeft
-    const y = rect.top + paddingTop + markerRect.top - mirrorRect.top - textarea.scrollTop
+    const x = rect.left + paddingLeft + markerRect.left - mirrorRect.left - target.scrollLeft
+    const y = rect.top + paddingTop + markerRect.top - mirrorRect.top - target.scrollTop
       + cursorOffsetY + CARET_VISUAL_OFFSET_Y_PX
     mirror.remove()
     return {
@@ -98,23 +135,28 @@ export function installSmoothInputCursor(): () => void {
     }
   }
 
-  const signatureOf = (textarea: HTMLTextAreaElement | HTMLInputElement): string =>
-    `${textarea.value.length}:${textarea.selectionStart ?? 0}`
+  const signatureOf = (target: CursorTarget): string => {
+    if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+      return `${target.value.length}:${target.selectionStart ?? 0}`
+    }
+    const selection = window.getSelection()
+    return `${target.textContent?.length ?? 0}:${selection?.anchorOffset ?? 0}:${selection?.focusOffset ?? 0}`
+  }
 
   const updateCursor = (): void => {
-    if (!activeTextarea) return
-    lastSignature = signatureOf(activeTextarea)
+    if (!activeTarget) return
+    lastSignature = signatureOf(activeTarget)
     const caret = getCursor()
-    if (!activeTextarea.isConnected || document.activeElement !== activeTextarea || !activeTextarea.matches(':focus')) {
+    if (!activeTarget.isConnected || document.activeElement !== activeTarget || !activeTarget.matches(':focus')) {
       caret.classList.add('dsh-hidden')
-      activeTextarea = undefined
+      activeTarget = undefined
       return
     }
-    const position = calculatePosition(activeTextarea)
-    const scrollPort = activeTextarea.closest<HTMLElement>('[data-input-scroll], [data-question-scroll]')
+    const position = calculatePosition(activeTarget)
+    const scrollPort = activeTarget.closest<HTMLElement>('[data-input-scroll], [data-question-scroll]')
     const clip = scrollPort?.getBoundingClientRect()
     if (
-      !Number.isFinite(position.x) || !Number.isFinite(position.y)
+      position === undefined || !Number.isFinite(position.x) || !Number.isFinite(position.y)
       || (clip !== undefined && (
         position.x < clip.left || position.x > clip.right
         || position.y < clip.top || position.y + position.height > clip.bottom
@@ -139,37 +181,37 @@ export function installSmoothInputCursor(): () => void {
   }
 
   const onInput = (event: Event): void => {
-    const textarea = textareaOf(event)
-    if (!textarea) return
-    activeTextarea = textarea
+    const target = targetOf(event)
+    if (!target) return
+    activeTarget = target
     scheduleUpdate()
   }
   const onCaretMove = (event: Event): void => {
-    const textarea = textareaOf(event)
-    if (!textarea) return
-    activeTextarea = textarea
+    const target = targetOf(event)
+    if (!target) return
+    activeTarget = target
     scheduleUpdate()
   }
   const onFocus = (event: FocusEvent): void => {
-    const textarea = textareaOf(event)
-    if (!textarea) return
-    activeTextarea = textarea
+    const target = targetOf(event)
+    if (!target) return
+    activeTarget = target
     getCursor().classList.remove('dsh-hidden')
     scheduleUpdate()
   }
   const onBlur = (event: FocusEvent): void => {
-    if (!textareaOf(event)) return
+    if (!targetOf(event)) return
     if (idleTimer !== undefined) clearTimeout(idleTimer)
     const caret = getCursor()
     caret.classList.remove('dsh-active')
     caret.classList.add('dsh-hidden')
-    activeTextarea = undefined
+    activeTarget = undefined
   }
   const onViewportMove = (): void => {
-    if (activeTextarea) scheduleUpdate()
+    if (activeTarget) scheduleUpdate()
   }
   const onSelectionChange = (): void => {
-    if (activeTextarea) scheduleUpdate()
+    if (activeTarget) scheduleUpdate()
   }
 
   document.addEventListener('input', onInput, true)
@@ -185,7 +227,7 @@ export function installSmoothInputCursor(): () => void {
   // fires no input/key event; poll the caret signature while a textarea is
   // active and reposition when it changed without an event.
   driftTimer = setInterval(() => {
-    if (activeTextarea && signatureOf(activeTextarea) !== lastSignature) scheduleUpdate()
+    if (activeTarget && signatureOf(activeTarget) !== lastSignature) scheduleUpdate()
   }, 300)
 
   const runtime: SmoothCursorRuntime = {
