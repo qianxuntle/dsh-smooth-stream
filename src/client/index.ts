@@ -18,6 +18,7 @@ import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL, type StreamConfig } from '..
 import { DEFAULT_STREAM_SETTINGS, STREAM_SETTINGS_NS, type StreamSettings } from '../settings.ts'
 import { installSmoothInputCursor } from './smoothInputCursor.ts'
 import { installSmoothMessageSend } from './smoothMessageSend.ts'
+import { installTableHoverStability } from './tableHoverStability.ts'
 
 /**
  * Cordis services required by the browser half. Only `slots` is load-bearing
@@ -204,6 +205,7 @@ export function apply(ctx: ClientContext): void {
 
   ctx.effect(installSmoothInputCursor, 'dsh-smooth-stream: smooth input cursor')
   ctx.effect(installSmoothMessageSend, 'dsh-smooth-stream: smooth message send')
+  ctx.effect(installTableHoverStability, 'dsh-smooth-stream: stable table hover geometry')
 
   // The card talks to the plugin-owned loopback RPC, so the core settings
   // namespace allowlist cannot make it disappear. The stream still applies
