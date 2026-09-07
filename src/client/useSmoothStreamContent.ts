@@ -570,7 +570,11 @@ export function useSmoothStreamContent(
     const appendedCount = appendedChars.length
 
     targetContentRef.current = content
-    targetCharsRef.current.push(...appendedChars)
+    // Loop push, not spread: spread arguments run against the engine stack
+    // limit (~64k entries), and one oversized first batch — a replayed
+    // completion landing thousands of code points at once — would RangeError
+    // exactly where the queue exists to absorb it.
+    for (const appendedChar of appendedChars) targetCharsRef.current.push(appendedChar)
     targetCountRef.current += appendedCount
     settleCpsRef.current = null
 

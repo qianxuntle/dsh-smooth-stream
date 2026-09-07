@@ -15,7 +15,16 @@ import { debugRuntime } from './debugRuntime.ts'
 interface TextRevealRecord {
   chars: readonly string[]
   full: string
+  /** Revealed prefix length in code points (indexes into `chars`). */
   shown: number
+  /**
+   * Revealed prefix length in UTF-16 code units — exactly the current
+   * `node.data` length while our appends own the node. Lets the frame path
+   * append a small code-point slice and the self-write check compare against
+   * an O(1) slice VIEW of `full`, replacing the old per-frame rebuild of the
+   * entire displayed prefix from a code-point array.
+   */
+  units: number
 }
 
 /** Last presented text per root, retained across follow lifecycle flips. */
@@ -85,7 +94,7 @@ export function useProgressiveDomText(
     const settle = (text: Text): void => {
       if (!revealable(text, root)) return
       const chars = [...text.data]
-      records.set(text, { chars, full: text.data, shown: chars.length })
+      records.set(text, { chars, full: text.data, shown: chars.length, units: text.data.length })
     }
 
     const snapshotVisible = (): void => {
@@ -112,7 +121,6 @@ export function useProgressiveDomText(
     }
 
     const pending = new Set<Text>()
-    const internalWrites = new WeakMap<Text, string>()
     let rafId = 0
     let lastFrame: number | null = null
     let debt = 0
@@ -132,9 +140,29 @@ export function useProgressiveDomText(
 
     const write = (node: Text, value: string): void => {
       if (node.data === value) return
-      internalWrites.set(node, value)
       node.data = value
     }
+
+    /**
+     * Grow the masked prefix by one code-point slice. `appendData` costs
+     * O(appended) on the JS side and lets the layout engine append the
+     * fragment instead of tearing down the whole text node's layout the way
+     * an absolute `node.data = prefix` reassignment does — the reveal frames
+     * of a long code block no longer copy and re-layout it start-to-cursor.
+     */
+    const append = (node: Text, appended: string): void => {
+      if (appended === '') return
+      node.appendData(appended)
+    }
+
+    /**
+     * True when `node`'s data is exactly the prefix the record committed:
+     * either our own latest append, or a renderer re-write that happens to
+     * re-deliver the same prefix (records stay authoritative in both cases).
+     * Compared against an O(1) slice view, so no per-frame prefix rebuild.
+     */
+    const holdsOwnPrefix = (node: Text, record: TextRevealRecord): boolean =>
+      node.data === record.full.slice(0, record.units)
 
     const enqueue = (node: Text, full: string, preserve: TextRevealRecord | undefined): void => {
       if (!revealable(node, root)) return
@@ -142,7 +170,10 @@ export function useProgressiveDomText(
       const preserved = preserve === undefined
         ? 0
         : Math.min(preserve.shown, commonPrefix(preserve.chars, chars))
-      const record = { chars, full, shown: preserved }
+      // Prefix materialization is O(preserved) here — a rare renderer
+      // re-write baseline, not the per-frame path.
+      const prefix = preserved < chars.length ? chars.slice(0, preserved).join('') : full
+      const record: TextRevealRecord = { chars, full, shown: preserved, units: prefix.length }
       records.set(node, record)
       if (preserved < chars.length) {
         pending.add(node)
@@ -150,7 +181,7 @@ export function useProgressiveDomText(
       } else {
         pending.delete(node)
       }
-      write(node, chars.slice(0, preserved).join(''))
+      write(node, prefix)
     }
 
     const visit = (from: Node, reveal: boolean): void => {
@@ -211,9 +242,10 @@ export function useProgressiveDomText(
         }
         const amount = Math.min(remaining, record.chars.length - record.shown)
         const shown = record.shown + amount
-        const next = { ...record, shown }
+        const appended = record.chars.slice(record.shown, shown).join('')
+        const next: TextRevealRecord = { ...record, shown, units: record.units + appended.length }
         records.set(node, next)
-        write(node, next.chars.slice(0, shown).join(''))
+        append(node, appended)
         remaining -= amount
         if (shown >= next.chars.length) pending.delete(node)
       }
@@ -249,12 +281,12 @@ export function useProgressiveDomText(
           for (const mutation of mutations) {
             if (mutation.type === 'characterData') {
               const node = mutation.target as Text
-              const expected = internalWrites.get(node)
-              if (expected === node.data) {
-                internalWrites.delete(node)
-                continue
-              }
-              enqueue(node, node.data, records.get(node))
+              const record = records.get(node)
+              // Our own append (or a re-delivery of the exact committed
+              // prefix) keeps the record authoritative; anything else is a
+              // renderer re-write and re-baselines it.
+              if (record !== undefined && holdsOwnPrefix(node, record)) continue
+              enqueue(node, node.data, record)
               continue
             }
             for (const removed of mutation.removedNodes) forget(removed)
@@ -272,7 +304,7 @@ export function useProgressiveDomText(
       cancelAnimationFrame(rafId)
       observer?.disconnect()
       for (const [node, record] of records) {
-        const controlled = record.chars.slice(0, record.shown).join('')
+        const controlled = record.full.slice(0, record.units)
         // React may have committed a terminal replacement in the same mutation
         // phase that disables this hook. Never overwrite that newer renderer
         // value with the previous controlled source during layout cleanup.

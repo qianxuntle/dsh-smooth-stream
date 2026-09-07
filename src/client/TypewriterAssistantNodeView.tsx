@@ -64,7 +64,15 @@ const STREAM_ANNOUNCEMENT_MAX_CHARS = 320
 
 interface PendingTextGeometry {
   root: HTMLElement
-  visibleText: string
+  /**
+   * The tail Text node the geometry was measured on, plus its code-unit
+   * length: re-measure when the tail moves to a new node or grows (its line
+   * free width shrinks with it). Identity + length is precise where the old
+   * full-displayed-string key invalidated on every revealed character even
+   * though the geometry only depends on layout.
+   */
+  tail: Text | null
+  tailUnits: number
   fontSize: number
   wrapThresholdWidth: number | null
 }
@@ -79,55 +87,76 @@ function approximateInlineWidth(text: string, emPx: number): number {
   return width
 }
 
-function measurePendingTextGeometry(root: HTMLElement, visibleText: string): PendingTextGeometry {
-  if (
-    typeof document.createTreeWalker !== 'function'
-    || typeof NodeFilter === 'undefined'
-  ) {
-    return { root, visibleText, fontSize: 14, wrapThresholdWidth: null }
+/**
+ * The last non-empty Text node in document order, walked RIGHT-TO-LEFT with
+ * an explicit stack. The common case reaches the live tail in O(depth); only
+ * an element-only right edge forces backtracking. This replaces the
+ * forward TreeWalker that re-visited EVERY text node of the message on each
+ * prediction refresh — O(message nodes) per arriving chunk, which grew
+ * quadratic within a long reply.
+ */
+function lastVisibleTextNode(root: HTMLElement): Text | null {
+  const stack: Array<{ parent: Node; next: number }> = [{ parent: root, next: root.childNodes.length }]
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]
+    if (frame === undefined) break
+    if (frame.next <= 0) {
+      stack.pop()
+      continue
+    }
+    frame.next -= 1
+    const child = frame.parent.childNodes[frame.next]
+    if (child === undefined) continue
+    if (child.nodeType === Node.TEXT_NODE) {
+      if ((child as Text).data.length > 0) return child as Text
+      continue
+    }
+    if (child.nodeType === Node.ELEMENT_NODE && child.childNodes.length > 0) {
+      stack.push({ parent: child, next: child.childNodes.length })
+    }
   }
+  return null
+}
+
+function measurePendingTextGeometry(root: HTMLElement, tail: Text | null): PendingTextGeometry {
+  const tailUnits = tail?.data.length ?? 0
   const rootRect = root.getBoundingClientRect()
   const rootWidth = Math.max(0, rootRect.width, rootRect.right - rootRect.left, root.clientWidth)
-  if (rootWidth <= 0) return { root, visibleText, fontSize: 14, wrapThresholdWidth: null }
+  if (rootWidth <= 0) return { root, tail, tailUnits, fontSize: 14, wrapThresholdWidth: null }
 
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  let tail: Text | null = null
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if ((node.textContent ?? '').length > 0) tail = node as Text
-  }
   const parent = tail?.parentElement ?? root
   const fontSize = Number.parseFloat(getComputedStyle(parent).fontSize) || 14
   if (tail === null || typeof document.createRange !== 'function') {
-    return { root, visibleText, fontSize, wrapThresholdWidth: rootWidth }
+    return { root, tail, tailUnits, fontSize, wrapThresholdWidth: rootWidth }
   }
 
   try {
-    const length = tail.textContent?.length ?? 0
-    if (length <= 0) return { root, visibleText, fontSize, wrapThresholdWidth: rootWidth }
+    const length = tailUnits
+    if (length <= 0) return { root, tail, tailUnits, fontSize, wrapThresholdWidth: rootWidth }
     const range = document.createRange()
     range.setStart(tail, Math.max(0, length - 1))
     range.setEnd(tail, length)
     const tailRect = range.getBoundingClientRect()
     const contentRight = rootRect.right
     if (!Number.isFinite(tailRect.right) || tailRect.right <= rootRect.left || contentRight <= rootRect.left) {
-      return { root, visibleText, fontSize, wrapThresholdWidth: rootWidth }
+      return { root, tail, tailUnits, fontSize, wrapThresholdWidth: rootWidth }
     }
     const remainingWidth = Math.max(0, contentRight - tailRect.right)
     return {
       root,
-      visibleText,
+      tail,
+      tailUnits,
       fontSize,
       wrapThresholdWidth: remainingWidth + fontSize * 0.35,
     }
   } catch {
-    return { root, visibleText, fontSize, wrapThresholdWidth: rootWidth }
+    return { root, tail, tailUnits, fontSize, wrapThresholdWidth: rootWidth }
   }
 }
 
 /** Whether buffered source can reach a new visual line before it drains. */
 function pendingTextCanGrow(
   root: HTMLElement | null,
-  visibleText: string,
   pending: string,
   geometryRef: { current: PendingTextGeometry | null },
 ): boolean {
@@ -136,9 +165,11 @@ function pendingTextCanGrow(
   const pendingChars = [...pending]
   if (root === null) return pendingChars.length >= PREDICTIVE_WRAP_FALLBACK_CHARS
 
+  const tail = lastVisibleTextNode(root)
+  const tailUnits = tail?.data.length ?? 0
   let geometry = geometryRef.current
-  if (geometry?.root !== root || geometry.visibleText !== visibleText) {
-    geometry = measurePendingTextGeometry(root, visibleText)
+  if (geometry?.root !== root || geometry.tail !== tail || geometry.tailUnits !== tailUnits) {
+    geometry = measurePendingTextGeometry(root, tail)
     geometryRef.current = geometry
   }
   if (geometry.wrapThresholdWidth === null) {
@@ -354,7 +385,7 @@ function AnimatedMarkdownText({
     const next = !live || !streaming || pending === ''
       ? false
       : sourceChanged
-        ? pendingTextCanGrow(followRootRef.current, shown, pending, predictionGeometryRef)
+        ? pendingTextCanGrow(followRootRef.current, pending, predictionGeometryRef)
         : predictionStateRef.current
     predictionSourceRef.current = text
     predictionStateRef.current = next

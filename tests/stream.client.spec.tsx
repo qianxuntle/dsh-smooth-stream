@@ -1746,12 +1746,19 @@ describe('assistant renderer', () => {
       width: 320,
     } as DOMRect)
     const treeWalker = vi.spyOn(document, 'createTreeWalker')
+    const rect = vi.spyOn(textFollowHost, 'getBoundingClientRect')
 
     view.rerender(renderText('one'))
     view.rerender(renderText('one two'))
     view.rerender(renderText('one two three'))
 
-    expect(treeWalker).toHaveBeenCalledTimes(1)
+    // The forward TreeWalker is gone: the tail is found by a right-to-left
+    // stack walk in O(depth), and the geometry memoizes on tail identity +
+    // code-unit length, so source chunks that land on an unchanged tail
+    // re-measure nothing at all (the whole-subtree scan used to re-run per
+    // chunk, quadratic in a long reply).
+    expect(treeWalker).not.toHaveBeenCalled()
+    expect(rect).toHaveBeenCalledTimes(1)
   })
 
   it('pins the growing conversation port at the floor while streaming', async () => {
