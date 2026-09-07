@@ -491,6 +491,144 @@ function turnStatusOf(port: HTMLElement): HTMLElement | null {
 }
 
 /**
+ * Per-section conversation-geometry memoization.
+ *
+ * The frame loop, the pre-paint commit correction, the settle loop and the
+ * completion handoff each resolve the SAME transcript structure repeatedly
+ * inside one synchronous section: `shiftSurfacesOf` walks every anchored row
+ * (whole-port querySelectorAll + per-row closest + per-foreign-child subtree
+ * query), `flowElementOf`/`turnStatusOf` re-run selector scans over the
+ * scrollport, and `readingAnchorOf`/`countUserRows` walk every flow child.
+ * On a long transcript each raw resolution is O(all conversation nodes) and
+ * the engine paid it many times per frame — the dominant cost that scaled
+ * with conversation length and dropped frames on long sessions.
+ *
+ * A tick covers exactly one synchronous consumer section. The first read
+ * inside the section resolves live and caches the record; later reads reuse
+ * it. Transcript structure cannot change mid-section (JS is single-threaded
+ * and every engine write here is a style write), and every consumer entry
+ * point opens its own tick, so a record can never be read across a paint
+ * boundary. Readers whose port has no open tick fall through to the raw
+ * resolution — unchanged legacy behavior — which also keeps the exported
+ * helpers and the test benches exact.
+ */
+interface FollowGeometryTick {
+  readonly port: HTMLElement
+  surfaces: HTMLElement[] | null
+  flow: HTMLElement | null | undefined
+  status: HTMLElement | null | undefined
+  composer: HTMLElement | null | undefined
+  userRows: number | undefined
+  readingAnchor: HTMLElement | null | undefined
+  childIndexes: Map<ChildNode, number> | undefined
+}
+let followGeometryTick: FollowGeometryTick | null = null
+
+function beginFollowGeometryTick(port: HTMLElement): void {
+  followGeometryTick = {
+    port,
+    surfaces: null,
+    flow: undefined,
+    status: undefined,
+    composer: undefined,
+    userRows: undefined,
+    readingAnchor: undefined,
+    childIndexes: undefined,
+  }
+}
+
+function currentFollowGeometryTick(port: HTMLElement): FollowGeometryTick | null {
+  return followGeometryTick !== null && followGeometryTick.port === port
+    ? followGeometryTick
+    : null
+}
+
+function tickShiftSurfacesOf(port: HTMLElement): HTMLElement[] {
+  const tick = currentFollowGeometryTick(port)
+  if (tick === null) return shiftSurfacesOf(port)
+  if (tick.surfaces === null) tick.surfaces = shiftSurfacesOf(port)
+  return tick.surfaces
+}
+
+function tickFlowElementOf(port: HTMLElement): HTMLElement | null {
+  const tick = currentFollowGeometryTick(port)
+  if (tick === null) return flowElementOf(port)
+  if (tick.flow === undefined) tick.flow = flowElementOf(port)
+  return tick.flow
+}
+
+function tickTurnStatusOf(port: HTMLElement): HTMLElement | null {
+  const tick = currentFollowGeometryTick(port)
+  if (tick === null) return turnStatusOf(port)
+  if (tick.status === undefined) tick.status = turnStatusOf(port)
+  return tick.status
+}
+
+function tickComposerOf(port: HTMLElement): HTMLElement | null {
+  const tick = currentFollowGeometryTick(port)
+  if (tick === null) return port.querySelector<HTMLElement>('[data-composer-seat]')
+  if (tick.composer === undefined) tick.composer = port.querySelector<HTMLElement>('[data-composer-seat]')
+  return tick.composer
+}
+
+function tickCountUserRows(port: HTMLElement): number {
+  const tick = currentFollowGeometryTick(port)
+  if (tick === null) return countUserRows(port)
+  if (tick.userRows === undefined) tick.userRows = countUserRows(port)
+  return tick.userRows
+}
+
+function tickReadingAnchorOf(port: HTMLElement): HTMLElement | null {
+  const tick = currentFollowGeometryTick(port)
+  if (tick === null) return readingAnchorOf(port)
+  if (tick.readingAnchor === undefined) tick.readingAnchor = readingAnchorOf(port)
+  return tick.readingAnchor
+}
+
+/** Flow-child index of `anchor`, served from a per-tick identity map. */
+function tickChildIndexBy(port: HTMLElement, anchor: HTMLElement): number {
+  const tick = currentFollowGeometryTick(port)
+  if (tick === null) {
+    const flow = flowElementOf(port)
+    return flow === null ? -1 : [...flow.children].indexOf(anchor)
+  }
+  if (tick.childIndexes === undefined) {
+    const flow = tickFlowElementOf(port)
+    const indexes = new Map<ChildNode, number>()
+    if (flow !== null) {
+      let index = 0
+      for (const child of flow.children) indexes.set(child, index += 1)
+    }
+    tick.childIndexes = indexes
+  }
+  return tick.childIndexes.get(anchor) ?? -1
+}
+
+/**
+ * Apply one shift to every surface behind a SINGLE port-level tooltip probe.
+ *
+ * `setShift` refuses to transform a surface that contains an open fixed
+ * tooltip (the transform would drag the tooltip off its anchor) by scanning
+ * the surface's subtree. During streaming every surface carries a nonzero
+ * shift, so the guard turned every frame into one subtree scan per
+ * conversation row — O(all nodes) per frame. An open tooltip is an
+ * interaction blip, so the common frame now pays one whole-port query and
+ * writes directly; only a frame that actually sees a tooltip falls back to
+ * the per-surface check that keeps the tooltip's own surface untransformed.
+ */
+function shiftSurfacesWithTooltipGuard(
+  port: HTMLElement,
+  surfaces: readonly HTMLElement[],
+  px: number,
+): void {
+  if (Math.abs(px) > 0.01 && port.querySelector('[role="tooltip"]') !== null) {
+    for (const surface of surfaces) setShift(surface, px)
+    return
+  }
+  for (const surface of surfaces) setDirectShift(surface, px)
+}
+
+/**
  * Bottom-anchored hosts (ChatView packs the flow with `justify-content:
  * flex-end`) translate every pre-overflow growth into an instant upward step
  * of the whole column — a line lands and everything on screen hops up by one
@@ -539,7 +677,7 @@ function flowElementOf(port: HTMLElement): HTMLElement | null {
 }
 
 function ensureFlowFillsPort(port: HTMLElement): void {
-  const element = flowElementOf(port)
+  const element = tickFlowElementOf(port)
   const owned = followFlowFills.get(port)
   if (element === null) {
     if (owned !== undefined) restoreFlowFill(port)
@@ -708,7 +846,7 @@ function countUserRows(port: HTMLElement): number {
 function completionSettleGuardsPort(port: HTMLElement): boolean {
   if (!followCompletionSettle.has(port)) return false
   const baseline = followCompletionSettleRows.get(port) ?? -1
-  const current = countUserRows(port)
+  const current = tickCountUserRows(port)
   return baseline >= 0 && current >= 0 && current <= baseline
 }
 /**
@@ -733,7 +871,7 @@ function readingAnchorOf(port: HTMLElement): HTMLElement | null {
       anchor = child
     }
   }
-  return anchor ?? shiftSurfacesOf(port).at(-1) ?? null
+  return anchor ?? tickShiftSurfacesOf(port).at(-1) ?? null
 }
 
 /**
@@ -746,7 +884,7 @@ function readingAnchorOf(port: HTMLElement): HTMLElement | null {
  * correction as a fresh jump and oscillate.
  */
 function measureReadingAnchor(port: HTMLElement): { anchor: HTMLElement; index: number; top: number; delta: number } | null {
-  const anchor = readingAnchorOf(port)
+  const anchor = tickReadingAnchorOf(port)
   if (anchor === null) {
     followGuardAnchors.delete(port)
     return null
@@ -760,8 +898,7 @@ function measureReadingAnchor(port: HTMLElement): { anchor: HTMLElement; index: 
   const pad = flowPadOf(port)
   const scrollTop = port.scrollTop
   const scrollHeight = port.scrollHeight
-  const flow = flowElementOf(port)
-  const index = flow === null ? -1 : [...flow.children].indexOf(anchor)
+  const index = tickChildIndexBy(port, anchor)
   const stored = followGuardAnchors.get(port)
   if (stored === undefined) {
     followGuardAnchors.set(port, { element: anchor, top, index, shift, pad, scrollTop, scrollHeight })
@@ -866,7 +1003,7 @@ function pruneDeadRunway(port: HTMLElement): boolean {
 }
 
 function setFlowPad(port: HTMLElement, px: number): void {
-  const flow = flowElementOf(port)
+  const flow = tickFlowElementOf(port)
   if (flow === null) return
   const existing = followSettlePads.get(port)
   const original = existing?.original ?? flow.style.paddingBottom
@@ -913,6 +1050,24 @@ function hostShOf(port: HTMLElement): number {
 
 function invalidatePaintLimit(port: HTMLElement): void {
   followPaintLimits.delete(port)
+}
+
+/**
+ * Scroll geometry seen by the last pre-paint correction, per port. One
+ * content commit reaches the correction channel several times — the reveal
+ * arm's synchronous `notifyFollowCommit`, the same commit's flow
+ * MutationObserver microtask, and the tail-surface ResizeObserver echo all
+ * land before the next paint — and every trigger re-ran the full
+ * measure/applyVisual pipeline for identical geometry. A repeated trigger
+ * with an unchanged signature now coalesces into the run that already
+ * covered it. The record is cleared by every rAF tick (the active loop and
+ * the settle loop), so a fresh paint always re-arms full correction, and it
+ * is only trusted while the port has measurable layout (jsdom benches see
+ * constant zeros and keep the legacy per-trigger behavior).
+ */
+const followPrePaintGeometry = new WeakMap<HTMLElement, string>()
+function followGeometrySignature(port: HTMLElement): string {
+  return `${port.scrollTop}|${port.scrollHeight}|${port.clientHeight}`
 }
 
 interface FollowMotionState {
@@ -1023,8 +1178,8 @@ function ensureRunway(
   surfaces: readonly HTMLElement[],
   runwayPx = FOLLOW_STATUS_RUNWAY_PX,
 ): void {
-  const status = turnStatusOf(port)
-  const composer = port.querySelector<HTMLElement>('[data-composer-seat]')
+  const status = tickTurnStatusOf(port)
+  const composer = tickComposerOf(port)
   // Adopt one exact current runway before migration. Larger exact multiples
   // are accumulated residue from older bundles and must be stripped.
   if (status !== null && followRunways.get(port) === undefined) {
@@ -1129,8 +1284,8 @@ function safeShiftLimit(
 ): number {
   const last = surfaces.at(-1)
   if (last === undefined) return 0
-  const status = turnStatusOf(port)
-  const composer = port.querySelector<HTMLElement>('[data-composer-seat]')
+  const status = tickTurnStatusOf(port)
+  const composer = tickComposerOf(port)
   if (status !== null || composer !== null) followHadChrome.add(port)
   const cached = followPaintLimits.get(port)
   // Content growth alone cannot move the limit (measured at the floor, the
@@ -1218,7 +1373,7 @@ const followHostScrollPorts = new WeakMap<HTMLElement, FollowScrollOwnership>()
 function resetHostScrollOwnershipForNewTurn(port: HTMLElement): void {
   const ownership = followHostScrollPorts.get(port)
   if (ownership === undefined) return
-  const userRows = countUserRows(port)
+  const userRows = tickCountUserRows(port)
   if (userRows >= 0 && userRows > ownership.userRows) followHostScrollPorts.delete(port)
 }
 
@@ -1252,7 +1407,7 @@ function applyVisual(
   dtMs = 16.7,
   writeScrollTop = true,
 ): number {
-  const surfaces = shiftSurfacesOf(port)
+  const surfaces = tickShiftSurfacesOf(port)
   ensureFlowFillsPort(port)
   void runwayPx
   // A runway added while the column still fit the viewport was absorbed by
@@ -1311,7 +1466,7 @@ function applyVisual(
     })
     for (const surface of surfaces) setShift(surface, 0)
     followLastShiftPx.set(port, 0)
-    const status = turnStatusOf(port)
+    const status = tickTurnStatusOf(port)
     if (status !== null) setShift(status, 0)
     return targetHeight
   }
@@ -1409,8 +1564,8 @@ function applyVisual(
     reservePx: visibleReserve,
     velocityPxPerSec,
   })
-  for (const surface of surfaces) setShift(surface, shift)
-  const status = turnStatusOf(port)
+  shiftSurfacesWithTooltipGuard(port, surfaces, shift)
+  const status = tickTurnStatusOf(port)
   if (status !== null) setShift(status, 0)
   return effectiveExtent
 }
@@ -1419,8 +1574,8 @@ function clearMotion(port: HTMLElement): void {
   port.removeAttribute(FOLLOW_OWNED_ATTR)
   port.style.overflowAnchor = ''
   port.style.scrollBehavior = ''
-  for (const surface of shiftSurfacesOf(port)) setShift(surface, 0)
-  const status = turnStatusOf(port)
+  for (const surface of tickShiftSurfacesOf(port)) setShift(surface, 0)
+  const status = tickTurnStatusOf(port)
   if (status !== null) setShift(status, 0)
 }
 
@@ -1449,8 +1604,8 @@ function finishAtNaturalFloor(
   followCompletionSettle.delete(port)
   followTraceUntilMs = Math.max(followTraceUntilMs, performance.now() + 10000)
   followTrace('finish-enter', { sh: hostShOf(port), st: Math.round(port.scrollTop), pad: Math.round(flowPadOf(port)), retain: retainCompositor })
-  const surfaces = shiftSurfacesOf(port)
-  const status = turnStatusOf(port)
+  const surfaces = tickShiftSurfacesOf(port)
+  const status = tickTurnStatusOf(port)
   if (!retainCompositor) {
     restoreRunway(port)
     if (writeScrollTop) settleAtFloor(port)
@@ -1604,6 +1759,8 @@ export function useConversationFollow(
     }
 
     const reportFollow = (next: HTMLElement, isActive: boolean): void => {
+      // The HUD is the only consumer; skip the layout reads when it is off.
+      if (!debugRuntime.isEnabled()) return
       const state = followMotionStates.get(next)
       debugRuntime.reportFollow(next, {
         // TEMP audit provenance: lagPx=-1 marks the fallback path (no motion
@@ -1638,7 +1795,7 @@ export function useConversationFollow(
     const yieldScrollOwnership = (next: HTMLElement, floor: number): void => {
       if (hostOwnsScroll) return
       hostOwnsScroll = true
-      followHostScrollPorts.set(next, { userRows: countUserRows(next) })
+      followHostScrollPorts.set(next, { userRows: tickCountUserRows(next) })
       followTrace('yield-scroll', {
         from: Math.round(next.scrollTop),
         to: Math.round(floor),
@@ -1686,7 +1843,7 @@ export function useConversationFollow(
     }
 
     const handBackVisual = (next: HTMLElement): void => {
-      const shift = currentShiftOf(shiftSurfacesOf(next).at(-1) ?? next)
+      const shift = currentShiftOf(tickShiftSurfacesOf(next).at(-1) ?? next)
       const transferableShift = shift > FOLLOW_SETTLE_EPSILON_PX ? shift : 0
       const visualTop = Math.max(0, next.scrollTop - transferableShift)
       // The predictive runway only has meaning while this follower owns the
@@ -1793,7 +1950,7 @@ export function useConversationFollow(
       const remainder = need - released
       let raise = 0
       if (remainder > 0.5) {
-        const surfaces = shiftSurfacesOf(host)
+        const surfaces = tickShiftSurfacesOf(host)
         const limit = safeShiftLimit(host, surfaces)
         const current = currentShiftOf(surfaces.at(-1) ?? host)
         const target = Math.min(current + remainder, Math.max(0, limit - FOLLOW_PAINT_GUARD_PX))
@@ -1838,6 +1995,10 @@ export function useConversationFollow(
     /** Pre-paint correction (observers, commit subscription). */
     const restoreBeforePaint = (): void => {
       if (!following || port === null) return
+      // Open the section FIRST: every branch below (including detectHostScroll
+      // → yieldScrollOwnership → clearVisual) must resolve geometry from this
+      // section's fresh walk, never from a tick left open by a past section.
+      beginFollowGeometryTick(port)
       if (hostOwnsScroll || followHostScrollPorts.has(port)) {
         hostOwnsScroll = true
         followScrollLedgers.set(port, port.scrollTop)
@@ -1870,6 +2031,16 @@ export function useConversationFollow(
           velocityPxPerSec = sharedMotion.velocityPxPerSec
         }
       }
+      // Coalesce repeated triggers for one geometry (see
+      // followPrePaintGeometry). The sync commit notification and the same
+      // commit's observer callbacks land before the next paint; the first
+      // correction already covered the extent, so an identical-signature
+      // trigger runs nothing. Any real change — a wrap (scrollHeight), a row
+      // swap/mount (childList → extent), a runway loss (margin was extent),
+      // or an external scroll (scrollTop) — moves the signature and re-runs.
+      const measurableGeometry = port.clientHeight > 0
+      const paintGeometry = measurableGeometry ? followGeometrySignature(port) : null
+      if (paintGeometry !== null && followPrePaintGeometry.get(port) === paintGeometry) return
       // A host keyed replacement can disconnect the element carrying our
       // margin before MutationObserver runs. Drop the stale registry entry;
       // banking it as pad preserves an extent that immediately becomes the
@@ -1954,6 +2125,9 @@ export function useConversationFollow(
       }
       updateRevealScale(port, 0, true)
       reportFollow(port, activeRef.current)
+      // Record the post-correction geometry that later triggers of this
+      // paint compare against (coalescing, see followPrePaintGeometry).
+      if (measurableGeometry) followPrePaintGeometry.set(port, followGeometrySignature(port))
       // Host ChatView ResizeObservers may run after this observer and hard-snap
       // to its floor. Re-apply the owned floating top in the same microtask,
       // before the browser's next paint, while scroll-event capture prevents a
@@ -2006,7 +2180,7 @@ export function useConversationFollow(
      */
     const observeTailSurface = (): void => {
       if (resize === null || port === null) return
-      const tail = shiftSurfacesOf(port).at(-1) ?? null
+      const tail = tickShiftSurfacesOf(port).at(-1) ?? null
       if (tail === observedTail) return
       if (observedTail !== null) resize.unobserve(observedTail)
       observedTail = tail
@@ -2027,6 +2201,11 @@ export function useConversationFollow(
       const nextPort = root.closest<HTMLElement>('[data-conversation-scroll]')
       if (nextPort === null) return
       bindPort(nextPort)
+      // Open this frame's geometry section: every surfaces/flow/status/anchor
+      // resolution below (and in applyVisual / the tail observer) shares one
+      // live walk instead of re-scanning the whole transcript per call.
+      beginFollowGeometryTick(nextPort)
+      followPrePaintGeometry.delete(nextPort)
       observeTailSurface()
       resetHostScrollOwnershipForNewTurn(nextPort)
       hostOwnsScroll = followHostScrollPorts.has(nextPort)
@@ -2079,7 +2258,7 @@ export function useConversationFollow(
           // Established before first paint; the matching margin below is
           // written in the same commit, so this held-and-canceled space
           // never moves a pixel.
-          const hasStatus = turnStatusOf(nextPort) !== null
+          const hasStatus = tickTurnStatusOf(nextPort) !== null
           // ZERO-DOWNWARD-REBOUND: the reservation must never land below the
           // margin this port already owns. base = margin − reservation is the
           // painted shift; a reservation smaller than the owned margin would
@@ -2144,9 +2323,9 @@ export function useConversationFollow(
                 FOLLOW_TRAJECTORY_MIN_LAG_PX,
                 runwayOffsetOf(nextPort) - FOLLOW_TRAJECTORY_PHASE_PX,
               )
-              const paintMaxLagPx = Math.max(0, safeShiftLimit(nextPort, shiftSurfacesOf(nextPort)) - FOLLOW_PAINT_GUARD_PX)
+              const paintMaxLagPx = Math.max(0, safeShiftLimit(nextPort, tickShiftSurfacesOf(nextPort)) - FOLLOW_PAINT_GUARD_PX)
               const minLagPx = Math.min(requestedMinLagPx, paintMaxLagPx)
-              const currentShift = currentShiftOf(shiftSurfacesOf(nextPort).at(-1) ?? nextPort)
+              const currentShift = currentShiftOf(tickShiftSurfacesOf(nextPort).at(-1) ?? nextPort)
               trajectoryPositionPx = floor - Math.min(paintMaxLagPx, Math.max(minLagPx, currentShift))
               trajectoryTargetVelocityPxPerMs = Math.max(0, speedCpsRef.current) * 0.4 / 1000
               trajectoryVelocityPxPerMs = trajectoryTargetVelocityPxPerMs
@@ -2227,7 +2406,7 @@ export function useConversationFollow(
       // constant. Growing the reservation without the margin would glide the
       // whole column; growing both together is invisible.
       const predictGrowth = predictiveRef?.current ?? predictive
-      const statusElement = turnStatusOf(nextPort)
+      const statusElement = tickTurnStatusOf(nextPort)
       const hasStatus = statusElement !== null
       if (statusElement !== null) lastStatusHeightPx = statusElement.offsetHeight
       const statusJustRemoved = predictGrowth && statusWasPresent === true && !hasStatus
@@ -2262,7 +2441,7 @@ export function useConversationFollow(
       const reserveStep = 1 - Math.exp(-elapsedMs / tuning.reserveResponseMs)
       reservePx += (effectiveReserveTarget - reservePx) * reserveStep
       if (predictGrowth || runwayOffsetOf(nextPort) > 0.5) {
-        ensureRunway(nextPort, shiftSurfacesOf(nextPort), reservePx)
+        ensureRunway(nextPort, tickShiftSurfacesOf(nextPort), reservePx)
       }
       const runwayOffset = runwayOffsetOf(nextPort)
       const contentHeight = nextPort.scrollHeight
@@ -2280,11 +2459,11 @@ export function useConversationFollow(
         // constant: `minLag + 39` can exceed the real gap to status/composer
         // chrome and get clipped into a hard catch-up exactly at the wrap
         // cadence the band exists to absorb (see docs §3.1).
-        const paintLimit = safeShiftLimit(nextPort, shiftSurfacesOf(nextPort))
+        const paintLimit = safeShiftLimit(nextPort, tickShiftSurfacesOf(nextPort))
         const maxLagPx = Math.max(0, paintLimit - FOLLOW_PAINT_GUARD_PX)
         const minLagPx = Math.min(requestedMinLagPx, maxLagPx)
         if (trajectoryPositionPx === null || trajectoryFloorPx === null) {
-          const currentShift = currentShiftOf(shiftSurfacesOf(nextPort).at(-1) ?? nextPort)
+          const currentShift = currentShiftOf(tickShiftSurfacesOf(nextPort).at(-1) ?? nextPort)
           trajectoryPositionPx = floorNow - Math.min(maxLagPx, Math.max(minLagPx, currentShift))
           trajectoryTargetVelocityPxPerMs = Math.max(0, speedCpsRef.current) * 0.4 / 1000
           trajectoryVelocityPxPerMs = trajectoryTargetVelocityPxPerMs
@@ -2337,7 +2516,7 @@ export function useConversationFollow(
         velocityPxPerSec = trajectoryVelocityPxPerMs * 1000
       } else {
         if (trajectoryWasActive) {
-          const currentShift = currentShiftOf(shiftSurfacesOf(nextPort).at(-1) ?? nextPort)
+          const currentShift = currentShiftOf(tickShiftSurfacesOf(nextPort).at(-1) ?? nextPort)
           animatedH = contentHeight - runwayOffset - Math.max(0, currentShift)
           velocityPxPerSec = trajectoryVelocityPxPerMs * 1000
           trajectoryPositionPx = null
@@ -2434,6 +2613,7 @@ export function useConversationFollow(
         if (interactTimer !== null) clearTimeout(interactTimer)
         const disabledHost = rootRef.current?.closest<HTMLElement>('[data-conversation-scroll]') ?? port
         if (disabledHost !== null) {
+          beginFollowGeometryTick(disabledHost)
           clearVisual(disabledHost)
           followLeaders.delete(disabledHost)
           debugRuntime.reportFollow(disabledHost, null)
@@ -2453,6 +2633,10 @@ export function useConversationFollow(
       const root = rootRef.current
       const host = root?.closest<HTMLElement>('[data-conversation-scroll]') ?? port
       if (host === null) return
+      // The completion handoff runs one synchronous geometry section (visual
+      // clear, runway re-open, first settle paint): memoize its transcript
+      // walks like every other consumer section.
+      beginFollowGeometryTick(host)
       holding = null
       if (!isLeader(host)) return
       const preserveReader = interacting && (readerGestureIntent || readerScrolledUp(host))
@@ -2497,7 +2681,7 @@ export function useConversationFollow(
         host.scrollHeight - animatedH - runwayOffsetOf(host),
       )
       const currentRunway = runwayOffsetOf(host)
-      const currentShift = Math.abs(currentShiftOf(shiftSurfacesOf(host).at(-1) ?? host))
+      const currentShift = Math.abs(currentShiftOf(tickShiftSurfacesOf(host).at(-1) ?? host))
       if (
         !activeRef.current
         && lagBeforeCompletionPaint <= FOLLOW_SLACK_PX
@@ -2515,7 +2699,7 @@ export function useConversationFollow(
         debugRuntime.reportFollow(host, null)
         return
       }
-      const completionShift = currentShiftOf(shiftSurfacesOf(host).at(-1) ?? host)
+      const completionShift = currentShiftOf(tickShiftSurfacesOf(host).at(-1) ?? host)
       // Freeze, never raise, in this same-task paint — same race as the
       // observer above; the settle's first rAF frame funds the re-open.
       // Entrance handoffs are mount transients with no collapse in flight:
@@ -2555,7 +2739,7 @@ export function useConversationFollow(
       // same pixels are added twice and the restored floor overshoots.
       ensureRunway(
         host,
-        shiftSurfacesOf(host),
+        tickShiftSurfacesOf(host),
         Math.max(reservePx, Math.max(0, completionTuning.runwayPx - flowPadOf(host))),
       )
       const completionRunway = runwayOffsetOf(host)
@@ -2629,7 +2813,7 @@ export function useConversationFollow(
       // resort (see `handedOff` above), and this settle OWNS the port until
       // it finishes.
       followCompletionSettle.add(host)
-      followCompletionSettleRows.set(host, countUserRows(host))
+      followCompletionSettleRows.set(host, tickCountUserRows(host))
       handedOff = true
       let settleLast = performance.now()
       // Settle-pad transfer state lives above the completion handoff; the
@@ -2643,6 +2827,8 @@ export function useConversationFollow(
           stopSettleListeners()
           return
         }
+        beginFollowGeometryTick(host)
+        followPrePaintGeometry.delete(host)
         if (interacting && (readerGestureIntent || readerScrolledUp(host))) {
           readerGestureIntent = false
           handBackVisual(host)
@@ -2698,7 +2884,7 @@ export function useConversationFollow(
         // scrollTop and every content pixel stay put while the status glides
         // up to close the reserve gap — the completion 归位, with zero
         // downward motion.
-        const settleStatus = turnStatusOf(host)
+        const settleStatus = tickTurnStatusOf(host)
         const ownedRunwayPx = runwayOffsetOf(host)
         if (ownedRunwayPx > FOLLOW_SETTLE_EPSILON_PX) {
           const requestedTransferPx = settleStatus === null
