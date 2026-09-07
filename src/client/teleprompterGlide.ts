@@ -456,15 +456,20 @@ function currentShiftOf(element: HTMLElement): number {
  * and matches the release 0.4.0 feel; the shift resumes on the next frame once
  * it closes. */
 
-function setDirectShift(element: HTMLElement, px: number): void {
+function setDirectShift(element: HTMLElement, px: number, promote = true): void {
   if (Math.abs(px) > 0.01) {
+    // Outside the promotion window a surface keeps its compensating
+    // transform (painted position stays exact if a host re-layout slides it
+    // back on screen) but drops the layer hint, so below-the-fold rows ride
+    // the shared shift without costing a compositing layer each.
+    const wantWillChange = promote ? 'transform' : ''
     if (
       Math.abs(currentShiftOf(element) - px) <= 0.01
-      && element.style.willChange === 'transform'
+      && element.style.willChange === wantWillChange
       && element.style.clipPath === ''
     ) return
     element.style.transform = `translate3d(0, ${px}px, 0)`
-    element.style.willChange = 'transform'
+    element.style.willChange = wantWillChange
   } else {
     if (element.style.transform === '' && element.style.willChange === '' && element.style.clipPath === '') return
     element.style.transform = ''
@@ -473,7 +478,7 @@ function setDirectShift(element: HTMLElement, px: number): void {
   element.style.clipPath = ''
 }
 
-function setShift(element: HTMLElement, px: number): void {
+function setShift(element: HTMLElement, px: number, promote = true): void {
   // Guard: while an open fixed tooltip lives on the surface, hold it
   // untransformed (see the comment above). When the shift is zero the tooltip
   // cannot detach, so skip the subtree scan entirely and keep the fast path.
@@ -481,7 +486,7 @@ function setShift(element: HTMLElement, px: number): void {
     setDirectShift(element, 0)
     return
   }
-  setDirectShift(element, px)
+  setDirectShift(element, px, promote)
 }
 
 function turnStatusOf(port: HTMLElement): HTMLElement | null {
@@ -605,7 +610,45 @@ function tickChildIndexBy(port: HTMLElement, anchor: HTMLElement): number {
 }
 
 /**
- * Apply one shift to every surface behind a SINGLE port-level tooltip probe.
+ * Compositing-layer budget for the shared shift.
+ *
+ * During streaming every shifted surface used to carry `will-change:
+ * transform`, promoting the ENTIRE transcript to its own layer: layer
+ * memory and compositing cost grew linearly with conversation length —
+ * the second dropped-frame multiplier behind the transcript scans. Only
+ * the tail that can actually be painted while the port is pinned (one
+ * viewport, plus runway, plus retire pad, plus reveal slack) needs the
+ * hint; older rows keep the equal transform — their painted position
+ * stays exact if a host re-layout ever slides them back on screen — but
+ * no layer of their own. Heights are read back-to-front from the tail,
+ * so the walk is bounded by the budget, capped once more by
+ * FOLLOW_PROMOTION_TAIL_CAP; jsdom's zero layout promotes everything the
+ * cap covers, keeping bench behavior on the legacy path.
+ */
+const FOLLOW_PROMOTION_TAIL_CAP = 80
+const FOLLOW_PROMOTION_EXTRA_PX = 2 * FOLLOW_STATUS_RUNWAY_PX + FOLLOW_SETTLE_PAD_CAP_PX
+
+function countPromotedSurfaces(port: HTMLElement, surfaces: readonly HTMLElement[]): number {
+  if (surfaces.length === 0) return 0
+  // A single wrapper surface (transcript hosts) always carries the hint.
+  if (surfaces.length === 1) return 1
+  const budget = port.clientHeight * 1.5 + FOLLOW_PROMOTION_EXTRA_PX
+  const limit = Math.min(surfaces.length, FOLLOW_PROMOTION_TAIL_CAP)
+  let covered = 0
+  let count = 0
+  while (count < limit) {
+    const surface = surfaces[surfaces.length - 1 - count]
+    if (surface === undefined) break
+    covered += surface.offsetHeight
+    count += 1
+    if (covered >= budget) break
+  }
+  return count
+}
+
+/**
+ * Apply one shift to every surface behind a SINGLE port-level tooltip probe,
+ * promoting only the on-screen tail (see countPromotedSurfaces).
  *
  * `setShift` refuses to transform a surface that contains an open fixed
  * tooltip (the transform would drag the tooltip off its anchor) by scanning
@@ -621,11 +664,17 @@ function shiftSurfacesWithTooltipGuard(
   surfaces: readonly HTMLElement[],
   px: number,
 ): void {
-  if (Math.abs(px) > 0.01 && port.querySelector('[role="tooltip"]') !== null) {
-    for (const surface of surfaces) setShift(surface, px)
-    return
+  const active = Math.abs(px) > 0.01
+  const tooltipOpen = active && port.querySelector('[role="tooltip"]') !== null
+  const promotedFrom = active
+    ? surfaces.length - countPromotedSurfaces(port, surfaces)
+    : surfaces.length
+  let index = 0
+  for (const surface of surfaces) {
+    if (tooltipOpen) setShift(surface, px, index >= promotedFrom)
+    else setDirectShift(surface, px, index >= promotedFrom)
+    index += 1
   }
-  for (const surface of surfaces) setDirectShift(surface, px)
 }
 
 /**
@@ -1069,6 +1118,26 @@ const followPrePaintGeometry = new WeakMap<HTMLElement, string>()
 function followGeometrySignature(port: HTMLElement): string {
   return `${port.scrollTop}|${port.scrollHeight}|${port.clientHeight}`
 }
+
+/**
+ * Frame-pacing ledger for the long-transcript self-heal (see the sample
+ * site in the active frame loop). The leader's rAF interval is the real
+ * main-thread frame budget while the engine owns the port; an EMA over it
+ * detects sustained collapse that no single long task reveals, and a slow
+ * run must persist (with decay against recovery) before the engine yields
+ * its own smoothing rather than dropping frames for the whole turn.
+ */
+interface FollowFramePacing {
+  emaMs: number
+  slowRunMs: number
+}
+const followFramePacing = new WeakMap<HTMLElement, FollowFramePacing>()
+/** Sustained pacing below this frame rate makes the engine yield the port. */
+const FOLLOW_DEGRADE_FPS_MS = 1000 / 42
+/** Slow-run accumulation (with recovery decay) required before the yield. */
+const FOLLOW_DEGRADE_SLOW_RUN_MS = 800
+/** Below this transcript size a slow frame is the browser's, not the engine's. */
+const FOLLOW_DEGRADE_MIN_SURFACES = 24
 
 interface FollowMotionState {
   readonly capacityPx: number
@@ -2394,6 +2463,37 @@ export function useConversationFollow(
       if (!isLeader(nextPort)) {
         finishEntrance()
         return
+      }
+      // LONG-TRANSCRIPT SELF-HEAL: this leader's own frame interval is the
+      // measurement. If pacing collapses below ~42fps for a sustained run
+      // while the engine walks a large transcript, the smoothing is costing
+      // more than the native bottom-follow it replaces — hand the scrollport
+      // to the Host for the rest of the turn through the SAME second-writer
+      // yield (clearVisual + host ownership), and let the next user turn
+      // re-try smoothing on its fresh ownership reset. Hidden-tab rAF
+      // throttling and unmeasurable (jsdom) ports never enter this path.
+      if (nextPort.clientHeight > 0 && (typeof document === 'undefined' || !document.hidden)) {
+        let pacing = followFramePacing.get(nextPort)
+        if (pacing === undefined) {
+          pacing = { emaMs: Math.min(elapsedMs, 50), slowRunMs: 0 }
+          followFramePacing.set(nextPort, pacing)
+        }
+        pacing.emaMs += (Math.min(120, elapsedMs) - pacing.emaMs) * 0.15
+        if (pacing.emaMs > FOLLOW_DEGRADE_FPS_MS) pacing.slowRunMs += elapsedMs
+        else pacing.slowRunMs = Math.max(0, pacing.slowRunMs - elapsedMs)
+        if (
+          pacing.slowRunMs >= FOLLOW_DEGRADE_SLOW_RUN_MS
+          && tickShiftSurfacesOf(nextPort).length >= FOLLOW_DEGRADE_MIN_SURFACES
+        ) {
+          followTrace('fps-yield', {
+            emaMs: Math.round(pacing.emaMs),
+            surfaces: tickShiftSurfacesOf(nextPort).length,
+          })
+          pacing.emaMs = 16.7
+          pacing.slowRunMs = 0
+          yieldScrollOwnership(nextPort, floor)
+          return
+        }
       }
       // Runway and an equal transform cancel visually. It is the zero point,
       // not residual motion: decaying below it would scroll past the final
