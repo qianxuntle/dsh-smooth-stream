@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
+import type { ConnectionFetchRoute, ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
 // Type-only: erased at runtime, so the host entry never link-fails on kernels
 // whose dsh-settings no longer ships the value-side helper (issue #17).
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
@@ -98,7 +98,7 @@ export function apply(ctx: Context, config: Config): void {
   })
   // The core settings RPC deliberately filters third-party namespaces. Keep
   // the durable provider as the authority, but expose this one schema through
-  // the plugin's own loopback-only connection channel instead.
+  // the plugin's own endpoints on the shared connection channel instead.
   ctx.inject(['settings'], (settingsCtx) => {
     // 0.1.2 kernels dropped the `settingsNamespace()` helper — a validating
     // identity on ≤ 0.1.1 — and take the raw string, so the rc-era brand is
@@ -308,10 +308,54 @@ export function apply(ctx: Context, config: Config): void {
         }
         return { ok: false, error: { code: 'internal', message: `unknown smooth-stream endpoint ${JSON.stringify(endpoint)}`, details: {} } }
       }
-      connectionCtx.effect(
-        () => connectionCtx.connection.rpc.handle(STREAM_SETTINGS_RPC_CHANNEL, handle, { authority: 'loopback' }),
-        'dsh-smooth-stream: settings RPC',
-      )
+      /** One `/api` server envelope; request correlation stays inside Connection. */
+      const serverResponse = (rpcId: string, result: ConnectionRpcResult<unknown>) => ({
+        type: 'server-response' as const,
+        rpcId,
+        result,
+      })
+
+      const rejected = (rpcId: string, message: string): Response => Response.json(serverResponse(rpcId, {
+        ok: false,
+        error: { code: 'gateway/bad-request', message, details: {} },
+      }))
+
+      /** Serve one endpoint as an exact Fetch route below the shared channel. */
+      const rpcRoute = (endpoint: string): ConnectionFetchRoute => ({
+        path: `${STREAM_SETTINGS_RPC_CHANNEL}/${endpoint}`,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          let envelope: unknown
+          try {
+            envelope = await request.json()
+          } catch {
+            return rejected('invalid-request', 'smooth-stream request body is not JSON')
+          }
+          const message = envelope as { rpcId?: unknown; method?: unknown; payload?: unknown }
+          if (typeof message.rpcId !== 'string') {
+            return rejected('invalid-request', 'smooth-stream request carries no rpcId')
+          }
+          if (message.method !== endpoint) {
+            return rejected(
+              message.rpcId,
+              `method ${JSON.stringify(message.method)} does not match endpoint ${JSON.stringify(endpoint)}`,
+            )
+          }
+          return Response.json(serverResponse(
+            message.rpcId,
+            await handle(endpoint, message.payload, request.signal),
+          ))
+        },
+      })
+
+      connectionCtx.effect(() => {
+        const disposers = Object.values(STREAM_SETTINGS_RPC)
+          .map((endpoint) => connectionCtx.connection.fetch.register(rpcRoute(endpoint)))
+        return () => {
+          for (const dispose of disposers) void dispose()
+        }
+      }, 'dsh-smooth-stream: settings RPC')
     })
   })
 }

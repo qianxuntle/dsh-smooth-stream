@@ -207,9 +207,10 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(installSmoothMessageSend, 'dsh-smooth-stream: smooth message send')
   ctx.effect(installTableHoverStability, 'dsh-smooth-stream: stable table hover geometry')
 
-  // The card talks to the plugin-owned loopback RPC, so the core settings
-  // namespace allowlist cannot make it disappear. The stream still applies
-  // with defaults when the optional Settings UI or Connection is absent.
+  // The card talks to the plugin's own endpoints on the shared connection
+  // channel, so the core settings namespace allowlist cannot make it disappear.
+  // The stream still applies with defaults when the optional Settings UI or
+  // Connection is absent.
   ctx.inject(['slots', 'locale', 'connection'], (settingsCtx) => {
     const card = new SmoothStreamCardController(
       // The shared Context augmentation also carries the Host-side Connection

@@ -1,11 +1,11 @@
-/** Host half keeps the setting durable and exposes it on a loopback-only RPC. */
+/** Host half keeps the setting durable and serves it over the shared connection channel. */
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import type { ConnectionRpcHandler, ConnectionRpcHandlerOptions } from '@deepseek-ai/dsh-client-connection'
+import type { ConnectionFetchRoute, ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
 import * as DshSettings from '@deepseek-ai/dsh-settings'
 const { SettingsProvider } = DshSettings
 type SettingsNamespace = DshSettings.SettingsNamespace
@@ -29,9 +29,10 @@ class MemorySettings extends SettingsProvider {
 }
 
 interface RpcRegistration {
-  channel: string
+  /** Absolute paths this plugin mounted below the shared channel. */
+  paths: string[]
+  /** Drive one endpoint through its mounted route, the way the browser does. */
   handler: ConnectionRpcHandler
-  options: ConnectionRpcHandlerOptions
 }
 
 const tempProfiles = new Set<string>()
@@ -61,20 +62,36 @@ async function mountHost(baseUrl: string): Promise<{
 }> {
   const ctx = new Context()
   ctx.baseUrl = baseUrl
-  let registration: RpcRegistration | undefined
+  const routes = new Map<string, ConnectionFetchRoute>()
   let removeCalls = 0
   ctx.provide('connection', {
-    rpc: {
-      handle(channel: string, handler: ConnectionRpcHandler, options: ConnectionRpcHandlerOptions): () => Promise<void> {
-        registration = { channel, handler, options }
-        return async () => { removeCalls += 1 }
+    fetch: {
+      register(route: ConnectionFetchRoute): () => Promise<void> {
+        routes.set(route.path, route)
+        return async () => {
+          removeCalls += 1
+          routes.delete(route.path)
+        }
       },
     },
   } as never)
   await ctx.plugin(MemorySettings).await()
   const fiber = ctx.plugin({ apply, Config })
   await fiber.await()
-  if (registration === undefined) throw new Error('smooth-stream RPC was not registered')
+  if (routes.size === 0) throw new Error('smooth-stream settings routes were not registered')
+  const registration: RpcRegistration = {
+    paths: [...routes.keys()],
+    handler: async (endpoint, payload, signal) => {
+      const path = `${STREAM_SETTINGS_RPC_CHANNEL}/${endpoint}`
+      const route = routes.get(path)
+      if (route === undefined) throw new Error(`no smooth-stream route mounted for ${path}`)
+      const response = await route.fetch({
+        json: async () => ({ type: 'client-request', rpcId: 'test', method: endpoint, payload }),
+        signal,
+      } as unknown as Request)
+      return (await response.json() as { result: ConnectionRpcResult<unknown> }).result
+    },
+  }
   return { ctx, fiber, registration, removed: () => removeCalls }
 }
 
@@ -111,11 +128,12 @@ describe('smooth-stream host settings', () => {
     expect(ctx.settings.describe().map(row => row.ns)).not.toContain(ns)
   })
 
-  it('serves the durable setting over a loopback-only plugin RPC', async () => {
+  it('serves the durable setting over plugin endpoints on the shared channel', async () => {
     const { ctx, fiber, registration, removed } = await mountHost(profileBaseUrl(`link:${process.cwd()}`))
 
-    expect(registration.channel).toBe(STREAM_SETTINGS_RPC_CHANNEL)
-    expect(registration.options).toEqual({ authority: 'loopback' })
+    expect(registration.paths).toEqual(
+      Object.values(STREAM_SETTINGS_RPC).map(endpoint => `${STREAM_SETTINGS_RPC_CHANNEL}/${endpoint}`),
+    )
     const initial = await registration.handler(STREAM_SETTINGS_RPC.read, {}, signal())
     expect(initial).toEqual({
       ok: true,
@@ -229,7 +247,7 @@ describe('smooth-stream host settings', () => {
     const blockedUpdate = await registration.handler(STREAM_SETTINGS_RPC.upgrade, {}, signal())
     expect(blockedUpdate).toMatchObject({ ok: false, error: { code: 'internal' } })
     await fiber.dispose()
-    expect(removed()).toBe(1)
+    expect(removed()).toBe(Object.values(STREAM_SETTINGS_RPC).length)
   })
 
   it('enables the upgrade action only for a confirmed npm profile dependency', async () => {

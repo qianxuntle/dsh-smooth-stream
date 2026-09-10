@@ -1,15 +1,26 @@
 /** Shared wire vocabulary for the plugin-owned settings RPC channel. */
 
-/** Dedicated, loopback-only RPC channel registered by the Host half. */
-export const STREAM_SETTINGS_RPC_CHANNEL = '/smooth-stream'
+/**
+ * The kernel's shared RPC channel. Every endpoint below is served as an exact
+ * Fetch route under it (`/api/smooth-stream/<endpoint>`), which the browser
+ * reaches through `connection.rpc.call('/api', ...)`.
+ *
+ * A plugin-owned *prefix* channel used to be registered with
+ * `connection.rpc.handle()`. That registry mounts its route on the Connection
+ * provider's own context rather than the caller's, so a third-party prefix
+ * never appears on the served origin: the browser's read falls through to the
+ * static handler with a 405 and the configuration card reports the settings
+ * surface as unavailable.
+ */
+export const STREAM_SETTINGS_RPC_CHANNEL = '/api'
 
-/** Endpoints accepted by {@link STREAM_SETTINGS_RPC_CHANNEL}. */
+/** Endpoints accepted by {@link STREAM_SETTINGS_RPC_CHANNEL}, namespaced by owner. */
 export const STREAM_SETTINGS_RPC = {
-  read: 'settings.read',
-  write: 'settings.write',
-  debugRead: 'debug.read',
-  debugWrite: 'debug.write',
-  upgrade: 'plugin.upgrade',
+  read: 'smooth-stream/settings.read',
+  write: 'smooth-stream/settings.write',
+  debugRead: 'smooth-stream/debug.read',
+  debugWrite: 'smooth-stream/debug.write',
+  upgrade: 'smooth-stream/plugin.upgrade',
 } as const
 
 /** How the active profile supplied this plugin. */
