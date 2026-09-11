@@ -1,6 +1,7 @@
 /** Browser adapter for the Host-owned smooth-stream settings RPC. */
 
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+import { DEFAULT_STREAM_SETTINGS } from '../settings.ts'
 import type { StreamDebugTuning, StreamSettings } from '../settings.ts'
 import {
   STREAM_SETTINGS_RPC,
@@ -30,7 +31,7 @@ function settingsView(value: unknown): StreamSettingsView {
     || typeof data.canUpgrade !== 'boolean') {
     throw new Error('dsh-smooth-stream: malformed settings response')
   }
-  return { ...data, logarithmicFade: data.logarithmicFade ?? true } as unknown as StreamSettingsView
+  return { ...data, logarithmicFade: data.logarithmicFade ?? DEFAULT_STREAM_SETTINGS.logarithmicFade } as unknown as StreamSettingsView
 }
 
 function upgradeView(value: unknown): StreamUpgradeView {

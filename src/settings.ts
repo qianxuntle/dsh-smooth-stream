@@ -100,7 +100,7 @@ export const DEFAULT_STREAM_SETTINGS: StreamSettings = {
   controlScroll: true,
   motionPreference: 'auto',
   thinkAutoExpand: true,
-  logarithmicFade: true,
+  logarithmicFade: false,
   debugEnabled: false,
   debugTuning: DEFAULT_STREAM_DEBUG_TUNING,
 }
