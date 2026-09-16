@@ -410,6 +410,8 @@ function AnimatedMarkdownText({
     if (streaming) setTyping(true)
   }, [streaming])
 
+  if (!streaming && !live && text.trim() === '') return null
+
   return (
     <FollowHost
       active={live && ownFollow}
@@ -584,7 +586,15 @@ function AnimatedReasoning({
           titleClassName={css.thinkTitle}
           chevronClassName={css.thinkChevron}
           icon={<IconThinkOutline14 size={14} />}
-          title="Think"
+          // `message.think` is not in the `conversation` key union this prop is
+          // typed with: no Harness version owns it there. On 0.1.5+ it lives in
+          // the `chat` namespace, and on older builds only this plugin's own
+          // fallback dictionary has it. The layered lookup installed in
+          // index.ts resolves it either way, so the cast widens the key domain
+          // rather than skipping a lookup. No hardcoded label and no
+          // `<html lang>` sniffing: a key that resolves nowhere shows the key,
+          // which the locale routing test catches.
+          title={(t as unknown as (key: string) => string)('message.think')}
           open={expanded}
           onToggle={() => {
             setAutoClosed(false)
@@ -722,6 +732,7 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     if (block === undefined) continue
     switch (block.kind) {
       case 'text':
+        if (!streaming && block.text.trim() === '') break
         rendered.push(
           <AnimatedMarkdownText
             key={index}

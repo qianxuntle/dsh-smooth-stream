@@ -47,6 +47,9 @@ import { Config } from '../src/plugin.ts'
 import { useProgressiveDomText } from '../src/client/useProgressiveDomText.ts'
 import css from '../src/client/TypewriterAssistantNodeView.module.css'
 import entranceCss from '../src/client/AgentRowEntrance.module.css'
+import { chatZh } from '../src/client/locales.ts'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 const FAKE = ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] as const
 
@@ -60,6 +63,16 @@ afterEach(() => {
 /** Long enough that 400ms of reveal cannot drain it. */
 const LONG_STREAM_TEXT = Array.from({ length: 60 }, (_, i) => `word${i}`).join(' ')
 
+/**
+ * Stand-in for the layered `t` the seat injects.
+ *
+ * It reads the plugin's REAL `message.think` dictionary rather than returning a
+ * literal, so a missing or renamed key surfaces here as the raw key instead of
+ * passing silently. What it deliberately does NOT model is the namespace
+ * layering itself (`conversation` -> `chat` -> plugin fallback); that contract
+ * has its own suite in `locale-routing.client.spec.tsx`, which runs against
+ * real `LocaleRuntime` instances and the real Harness dictionaries.
+ */
 function assistantProps(
   status: 'running' | 'settled',
   blocks: unknown[],
@@ -73,7 +86,7 @@ function assistantProps(
     useTurnData: () => undefined,
     openFile: () => {},
     fileMentions: () => undefined,
-    t: (key: string) => key,
+    t: (key: string) => (key === 'message.think' ? chatZh['message.think'] : key),
   } as unknown as Parameters<typeof TypewriterAssistantNodeView>[0]
 }
 
@@ -940,8 +953,19 @@ describe('assistant renderer', () => {
     expect(row).not.toBeNull()
     expect(row?.getAttribute('aria-expanded')).toBe('true')
     expect(view.container.querySelector('[data-variant="think"]')).not.toBeNull()
-    expect(view.getByText('Think')).toBeTruthy()
+    expect(view.getByText(chatZh['message.think'])).toBeTruthy()
     expect(view.container.querySelector('details')).toBeNull()
+  })
+
+  it('renders the dictionary-supplied title for the Think disclosure', () => {
+    const block = { kind: 'reasoning', text: 'first line\nlatest tokens' }
+    const view = render(<TypewriterAssistantNodeView {...assistantProps('running', [block])} />)
+    const row = view.container.querySelector('[data-disclosure-row]')
+    expect(row).not.toBeNull()
+    expect(row?.getAttribute('aria-expanded')).toBe('true')
+    // The label comes from the dictionary, and it is NOT the raw key.
+    expect(view.getByText(chatZh['message.think'])).toBeTruthy()
+    expect(view.container.textContent).not.toContain('message.think')
   })
 
   it('collapses the Think disclosure when the assistant node settles', () => {
@@ -954,6 +978,76 @@ describe('assistant renderer', () => {
     // The animated body stays mounted while collapsed (hidden by the 0fr
     // track), so collapse is an assertion on the wrapper state, not absence.
     expect(view.container.querySelector('[data-disclosure-content]')?.hasAttribute('data-collapsed')).toBe(true)
+  })
+
+  /*
+   * Layout-gap regressions. These assert the CSS contract rather than rendered
+   * geometry: jsdom does not lay out, so the observable face of each fix is the
+   * rule that neutralizes the gap. Same readFileSync approach as the settings
+   * card's surface-token assertions.
+   */
+  describe('disclosure and flow-gap regressions', () => {
+    const styles = readFileSync(join(process.cwd(), 'src/client/TypewriterAssistantNodeView.module.css'), 'utf8')
+
+    it('clips the animated disclosure track so a collapsed body adds no height', () => {
+      // Without `overflow: hidden` the direct child of the 0fr grid track still
+      // paints its intrinsic box, leaving a residual band under the summary.
+      const rule = /\.disclosureContent\s*\{([^}]*)\}/.exec(styles)
+      expect(rule).not.toBeNull()
+      expect(rule![1]).toContain('overflow: hidden')
+    })
+
+    it('resets collapsed-child padding so the closed disclosure has no slack', () => {
+      const rule = /\.disclosureContent\[data-collapsed\]\s*>\s*\*\s*\{([^}]*)\}/.exec(styles)
+      expect(rule).not.toBeNull()
+      expect(rule![1]).toContain('padding-top: 0 !important')
+      expect(rule![1]).toContain('padding-bottom: 0 !important')
+    })
+
+    it('pulls the fold gap back when the Host hides inline reasoning', () => {
+      // -16px is not arbitrary: it cancels the flow's 16px column gap, and it
+      // mirrors the Harness's own rule for the same attribute
+      // (`ui-chat/src/client/chat/AssistantMarkdown.module.css`:
+      // `.body > [data-turn-process-inline][hidden] { margin-bottom: -16px }`),
+      // so a folded turn collapses to the same height the Harness produces.
+      const rule = /\.body\s*>\s*\[data-turn-process-inline\]\[hidden\]\s*\{([^}]*)\}/.exec(styles)
+      expect(rule).not.toBeNull()
+      expect(rule![1]).toContain('margin-bottom: -16px')
+    })
+
+    it('keeps the disclosure chrome on the Host font tiers', () => {
+      const title = /\.disclosureTitle\s*\{([^}]*)\}/.exec(styles)
+      expect(title).not.toBeNull()
+      expect(title![1]).toContain('font-size: var(--dsh-content-font-size-secondary, 13px)')
+      expect(title![1]).toContain('line-height: calc(24px + var(--dsh-content-font-delta, 0px))')
+
+      const leading = /\.disclosureLeading\s*\{([^}]*)\}/.exec(styles)
+      expect(leading).not.toBeNull()
+      expect(leading![1]).toContain('width: calc(16px + var(--dsh-content-font-delta, 0px))')
+      expect(leading![1]).toContain('height: calc(16px + var(--dsh-content-font-delta, 0px))')
+
+      const glyph = /\.disclosureLeading\s+svg:not\(\[data-state\]\)\s*\{([^}]*)\}/.exec(styles)
+      expect(glyph).not.toBeNull()
+      expect(glyph![1]).toContain('width: calc(14px + var(--dsh-content-font-delta, 0px))')
+      expect(glyph![1]).toContain('height: calc(14px + var(--dsh-content-font-delta, 0px))')
+    })
+
+    it('omits the inner follow host for settled text that is only whitespace', () => {
+      // The row keeps its OWN follow boundary (the outer host at the component
+      // root is unconditional) - what must not mount is the per-text-block
+      // host, which would consume a flow gap for a block that renders nothing.
+      // `running` must still mount it: the reveal engine needs the host before
+      // any text has arrived.
+      const innerHosts = (root: HTMLElement): number =>
+        root.querySelectorAll(`.${css.body} > .${css.follow}`).length
+      const blank = { kind: 'text', text: '   \n  ' }
+      const settled = render(<TypewriterAssistantNodeView {...assistantProps('settled', [blank])} />)
+      expect(innerHosts(settled.container)).toBe(0)
+      const running = render(<TypewriterAssistantNodeView {...assistantProps('running', [blank])} />)
+      expect(innerHosts(running.container)).toBe(1)
+      const real = render(<TypewriterAssistantNodeView {...assistantProps('settled', [{ kind: 'text', text: 'kept' }])} />)
+      expect(innerHosts(real.container)).toBe(1)
+    })
   })
 
   it('snaps only the auto-close body, gliding manual toggles while streaming', () => {
@@ -3137,6 +3231,55 @@ describe('client plugin lifecycle', () => {
       .find(item => item.options.key === 'user')
     expect(contextEntry?.component).not.toBe(ContextRow)
     expect(userEntry?.component).toBe(UserRow)
+
+    await fiber.dispose()
+    expect(contextEntry?.component).toBe(ContextRow)
+  })
+
+  it('never wraps Host chrome rows (turn-process / turn-tail)', async () => {
+    function ProcessRow() {
+      return <div>process</div>
+    }
+    function TailRow() {
+      return <div>tail</div>
+    }
+    function ContextRow() {
+      return <div>context</div>
+    }
+    const ctx = new Context()
+    await ctx.plugin(SlotRegistry).await()
+    ctx.slots.register({
+      name: 'root',
+      children: { 'conversation.chat.node': { kind: 'keyed', scope: 'session' } },
+    } as never, (() => null) as never)
+    ctx.slots.register({
+      name: 'conversation.chat.node',
+      key: 'turn-process',
+    } as never, ProcessRow as never)
+    ctx.slots.register({
+      name: 'conversation.chat.node',
+      key: 'turn-tail',
+    } as never, TailRow as never)
+    ctx.slots.register({
+      name: 'conversation.chat.node',
+      key: 'context',
+    } as never, ContextRow as never)
+
+    const fiber = ctx.plugin({ inject: [...inject], apply })
+    await fiber.await()
+
+    const entries = ctx.slots.entries('conversation.chat.node')
+    const processEntry = entries.find(item => item.options.key === 'turn-process')
+    const tailEntry = entries.find(item => item.options.key === 'turn-tail')
+    const contextEntry = entries.find(item => item.options.key === 'context')
+
+    // Host chrome keeps its bare renderer: the wrapper element would defeat
+    // ChatView's `.flowItem:empty { display: none }` erasure of a null-rendered
+    // summary row, and would push the summary label through the streamed-text
+    // reveal engine. Agent output still rides the follow boundary.
+    expect(processEntry?.component).toBe(ProcessRow)
+    expect(tailEntry?.component).toBe(TailRow)
+    expect(contextEntry?.component).not.toBe(ContextRow)
 
     await fiber.dispose()
     expect(contextEntry?.component).toBe(ContextRow)
