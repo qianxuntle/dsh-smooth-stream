@@ -3,10 +3,10 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { ConnectionFetchRoute, ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
 // Type-only: erased at runtime, so the host entry never link-fails on kernels
 // whose dsh-settings no longer ships the value-side helper (issue #17).
-import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
+import type { SettingsNamespace, SettingsScope } from '@deepseek-ai/dsh-settings'
 import Schema from '@deepseek-ai/schemastery'
 import { DEFAULT_STREAM_CONFIG, type StreamConfig } from './config.ts'
-import { injectStreamConfig } from './boot-config.ts'
+import { injectStreamConfig, plainConfigValue } from './boot-config.ts'
 import { STREAM_PACKAGE_NAME, STREAM_PACKAGE_VERSION } from './package-meta.ts'
 import { inspectProfileInstallation, updateNpmProfilePackage } from './profile-installation.ts'
 import {
@@ -19,6 +19,7 @@ import {
   DEFAULT_STREAM_SETTINGS,
   STREAM_SETTINGS_NS,
   type StreamDebugTuning,
+  type StreamPreferences,
   type StreamSettings,
 } from './settings.ts'
 
@@ -26,11 +27,34 @@ import {
 export const name = 'dsh-smooth-stream'
 
 /**
+ * Mark one Config field as a live setting the Host settings surface serves.
+ *
+ * `volatile()` is the builder for that flag, but it postdates the schemastery
+ * this package pins (3.18.1 has no such method; the Harness ships 3.18.4) and
+ * the copy that runs is whichever the profile resolves. The flag itself is
+ * plain `meta`, so set it directly when the builder is missing: without it the
+ * projection never serves the field and a user's choice stays invisible to the
+ * browser no matter what the schema says.
+ * @param schema - Field schema to mark.
+ * @returns The same schema, marked live.
+ */
+function volatile<T>(schema: T): T {
+  const builder = schema as unknown as {
+    volatile?: () => T
+    meta?: { volatile?: boolean }
+  }
+  if (typeof builder.volatile === 'function') return builder.volatile()
+  builder.meta ??= {}
+  builder.meta.volatile = true
+  return schema
+}
+
+/**
  * Plugin configuration accepted from the overlay's `config` section. Cordis
  * validates the value against this schema at load and fills omitted fields
  * from the shared defaults, so an invalid value fails the load loudly.
  */
-export interface Config extends StreamConfig {}
+export interface Config extends StreamConfig, StreamPreferences {}
 
 export const Config: Schema<Config> = Schema.object({
   mode: Schema.union(['typewriter', 'teleprompter'] as const).default(DEFAULT_STREAM_CONFIG.mode),
@@ -47,6 +71,20 @@ export const Config: Schema<Config> = Schema.object({
     .min(1)
     .max(2000)
     .default(DEFAULT_STREAM_CONFIG.maxScrollSpeedPxPerSec),
+  // The live preferences. A volatile field is what puts a setting into the Host
+  // projection: the Plugins page renders it, a write persists into the active
+  // profile's Cordis patch and is fenced by revision, and the browser reads the
+  // accepted document through `configForms`. A composition-only field would be
+  // invisible to every one of those.
+  enabled: volatile(Schema.boolean().default(DEFAULT_STREAM_SETTINGS.enabled)),
+  controlScroll: volatile(Schema.boolean().default(DEFAULT_STREAM_SETTINGS.controlScroll)),
+  motionPreference: volatile(Schema.union([
+    Schema.const('auto'),
+    Schema.const('force-smooth'),
+    Schema.const('force-reduced'),
+  ] as const).default(DEFAULT_STREAM_SETTINGS.motionPreference)),
+  thinkAutoExpand: volatile(Schema.boolean().default(DEFAULT_STREAM_SETTINGS.thinkAutoExpand)),
+  logarithmicFade: volatile(Schema.boolean().default(DEFAULT_STREAM_SETTINGS.logarithmicFade)),
 })
 
 /**
@@ -93,26 +131,60 @@ export function apply(ctx: Context, config: Config): void {
   )
   ctx.inject(['webServer'], (httpCtx) => {
     httpCtx.effect(
-      () => httpCtx.webServer.tapIndex(html => injectStreamConfig(html, config)),
+      // Live preference fields arrive as config references; the browser decodes
+      // values, so the payload is flattened before it is embedded. The running
+      // version rides along because the browser half cannot read the manifest.
+      () => httpCtx.webServer.tapIndex(html => injectStreamConfig(html, {
+        ...plainConfigValue(config),
+        version: STREAM_PACKAGE_VERSION,
+      })),
       'dsh-smooth-stream: boot config bridge',
     )
   })
-  // The core settings RPC deliberately filters third-party namespaces. Keep
-  // the durable provider as the authority, but expose this one schema through
-  // the plugin's own endpoints on the shared connection channel instead.
+  // Settings are a per-generation surface. DSH >= 0.1.5 projects each entry's
+  // `volatile()` Config into a served form the Plugins page edits and the
+  // browser reads through `configForms`; that generation has no registering
+  // settings service at all, so the legacy channel below is skipped there
+  // instead of failing inside the injection.
+  //
+  // A plugin that ships its own configuration page says so, so the Host does
+  // not also draw an automatic page for the same entry.
   ctx.inject(['settings'], (settingsCtx) => {
-    // 0.1.2 kernels dropped the `settingsNamespace()` helper — a validating
-    // identity on ≤ 0.1.1 — and take the raw string, so the rc-era brand is
-    // reproduced locally instead of statically importing a removed symbol.
-    // The namespace is a compile-time constant matching the kernel's
-    // /^[a-z][a-z0-9-]*$/ pattern.
-    const settingsNamespace = STREAM_SETTINGS_NS as SettingsNamespace
-    const scope = settingsCtx.settings.register(
-      settingsNamespace,
-      StreamSettingsSchema,
-      { applies: 'live' },
-    )
-    settingsCtx.inject(['connection'], (connectionCtx) => {
+    const settings = settingsCtx.settings as {
+      register?: (...args: unknown[]) => SettingsScope<StreamSettings>
+      configure?: (presentation: { auto?: boolean }, owner: unknown) => () => void
+    }
+    if (typeof settings.configure === 'function') {
+      const configure = settings.configure.bind(settings)
+      settingsCtx.effect(
+        () => configure({ auto: false }, settingsCtx.fiber),
+        'dsh-smooth-stream: own configuration page',
+      )
+    }
+    if (typeof settings.register !== 'function') return
+    legacySettingsChannel(settingsCtx, settings.register.bind(settings))
+  })
+}
+
+/**
+ * Mount the pre-0.1.5 settings surface: a durable namespace on the Host
+ * settings service plus the plugin-owned endpoints the browser card reads and
+ * writes through.
+ * @param settingsCtx - Host context carrying `settings`.
+ * @param register - The kernel's namespace registration.
+ */
+function legacySettingsChannel(
+  settingsCtx: Context,
+  register: (...args: unknown[]) => SettingsScope<StreamSettings>,
+): void {
+  // 0.1.2 kernels dropped the `settingsNamespace()` helper — a validating
+  // identity on ≤ 0.1.1 — and take the raw string, so the rc-era brand is
+  // reproduced locally instead of statically importing a removed symbol.
+  // The namespace is a compile-time constant matching the kernel's
+  // /^[a-z][a-z0-9-]*$/ pattern.
+  const settingsNamespace = STREAM_SETTINGS_NS as SettingsNamespace
+  const scope = register(settingsNamespace, StreamSettingsSchema, { applies: 'live' })
+  settingsCtx.inject(['connection'], (connectionCtx) => {
       let upgrade: Promise<void> | undefined
 
       const view = (): StreamSettingsView => {
@@ -370,6 +442,5 @@ export function apply(ctx: Context, config: Config): void {
           for (const dispose of disposers) void dispose()
         }
       }, 'dsh-smooth-stream: settings RPC')
-    })
   })
 }

@@ -6,6 +6,7 @@
  */
 
 import type { StreamSmoothingPreset } from './client/useSmoothStreamContent.ts'
+import type { StreamPreferences } from './settings.ts'
 
 /** Legacy render-mode value retained so existing overlays remain valid. */
 export type StreamMode = 'typewriter' | 'teleprompter'
@@ -37,6 +38,17 @@ export const DEFAULT_STREAM_CONFIG: StreamConfig = {
   revealCharsPerSec: 80,
   scrollSpeedPxPerSec: 48,
   maxScrollSpeedPxPerSec: 1000,
+}
+
+/**
+ * What the Host bridge hands the browser: the composition-time render settings
+ * plus the live preferences as composed at this boot. The browser starts from
+ * these values and then follows the settings document, so a configured
+ * preference is honored from the first frame instead of after the first read.
+ */
+export interface StreamBootConfig extends StreamConfig, StreamPreferences {
+  /** Version of the package running in the Host process. */
+  version: string
 }
 
 /**

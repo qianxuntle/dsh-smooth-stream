@@ -75,6 +75,14 @@ export interface SmoothStreamSettingsApi {
   readDebug(): Promise<StreamDebugSettingsView>
   writeDebug(settings: Pick<StreamSettings, 'debugEnabled' | 'debugTuning'>): Promise<StreamDebugSettingsView>
   upgrade(): Promise<StreamUpgradeView>
+  /**
+   * Optional change feed. A source backed by the Host settings document can
+   * report accepted changes — including edits made outside this browser — so
+   * live preferences follow them. A request/response source leaves it absent.
+   * @param listener - invoked after the source observed a change.
+   * @returns The disposer removing the listener.
+   */
+  subscribe?(listener: () => void): () => void
 }
 
 /** Build the typed facade over the generic Connection RPC service. */

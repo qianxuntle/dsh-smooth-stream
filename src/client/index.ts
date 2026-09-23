@@ -6,16 +6,26 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { ConfigFormScope } from './smooth-stream-config-form.ts'
 import { TypewriterAssistantNodeView } from './TypewriterAssistantNodeView.tsx'
 import { wrapFollowNodeView, type FollowWrapProps } from './TypewriterToolNodeView.tsx'
 import { SmoothStreamCard } from './SmoothStreamCard.tsx'
 import { SmoothStreamCardController } from './smooth-stream-card-controller.ts'
 import { createSmoothStreamSettingsApi } from './smooth-stream-settings-api.ts'
+import { createConfigFormSettingsApi } from './smooth-stream-config-form.ts'
 import { DebugPanel } from './DebugPanel.tsx'
 import { debugRuntime } from './debugRuntime.ts'
 import { NS as SETTINGS_NS, CHAT_NS, en, zh, chatEn, chatZh } from './locales.ts'
 import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL, type StreamConfig } from '../config.ts'
-import { DEFAULT_STREAM_SETTINGS, STREAM_SETTINGS_NS, type StreamSettings } from '../settings.ts'
+import {
+  DEFAULT_STREAM_PREFERENCES,
+  DEFAULT_STREAM_SETTINGS,
+  STREAM_CONFIG_ENTRY_ID,
+  STREAM_SETTINGS_NS,
+  readPreferences,
+  type StreamPreferences,
+  type StreamSettings,
+} from '../settings.ts'
 import { installSmoothInputCursor } from './smoothInputCursor.ts'
 import { installSmoothMessageSend } from './smoothMessageSend.ts'
 import { installTableHoverStability } from './tableHoverStability.ts'
@@ -27,6 +37,22 @@ import { installTableHoverStability } from './tableHoverStability.ts'
  * streams with defaults.
  */
 export const inject = ['slots']
+
+/**
+ * Host settings document projection (DSH >= 0.1.5). Declared here because the
+ * pinned settings package this bundle is type-checked against predates the
+ * service; the augmentation merges with the running kernel's own declaration
+ * when that one is present. `ctx.inject(['configForms'], ...)` keeps the
+ * lookup optional, so an older kernel simply never enters that branch.
+ */
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    configForms: {
+      /** @param entryId - profile entry id, which is also the settings namespace. */
+      get(entryId: string): unknown
+    }
+  }
+}
 
 type AssistantProps = ChatNodeViewProps<'assistant-step'>
 
@@ -81,13 +107,25 @@ function isWrappableComponent(value: unknown): value is ComponentType<FollowWrap
  * global is absent when the client runs without its Host entry (defaults
  * apply), and any present-but-malformed value fails loudly instead of
  * rendering a half-configured view.
- * @returns The resolved configuration for the assistant node view.
+ *
+ * The live preferences ride the same payload on Host halves that carry them;
+ * an older Host half omits them and the shared defaults stand until the
+ * settings document answers.
+ * @returns The resolved configuration, and the preferences it carried.
  */
-function readBootConfig(): StreamConfig {
+function readBootConfig(): {
+  config: StreamConfig
+  preferences: StreamPreferences
+  version: string
+} {
   const raw = (globalThis as Record<string, unknown>)[STREAM_BOOT_GLOBAL]
   if (raw === undefined) {
     console.info('[dsh-smooth-stream] no host config bridge; using defaults')
-    return DEFAULT_STREAM_CONFIG
+    return {
+      config: DEFAULT_STREAM_CONFIG,
+      preferences: DEFAULT_STREAM_PREFERENCES,
+      version: '',
+    }
   }
   if (
     typeof raw !== 'object' || raw === null
@@ -99,7 +137,12 @@ function readBootConfig(): StreamConfig {
   ) {
     throw new Error(`[dsh-smooth-stream] malformed ${STREAM_BOOT_GLOBAL} boot global: ${JSON.stringify(raw)}`)
   }
-  return raw as StreamConfig
+  const version = (raw as { version?: unknown }).version
+  return {
+    config: raw as StreamConfig,
+    preferences: readPreferences(raw as Record<string, unknown>),
+    version: typeof version === 'string' ? version : '',
+  }
 }
 
 /**
@@ -156,8 +199,16 @@ function wrapAgentChatRows(
 class SettingsCell {
   private readonly listeners = new Set<() => void>()
   private card: SmoothStreamCardController | undefined
-  private value: StreamSettings = DEFAULT_STREAM_SETTINGS
+  private value: StreamSettings
   private pending = false
+
+  /**
+   * @param preferences - Preferences the boot bridge already resolved, so the
+   * first frames honor a configured switch instead of the shared defaults.
+   */
+  constructor(preferences: StreamPreferences = DEFAULT_STREAM_PREFERENCES) {
+    this.value = { ...DEFAULT_STREAM_SETTINGS, ...preferences }
+  }
 
   /** Re-point the cell at the plugin-owned settings controller. */
   attach(card: SmoothStreamCardController): () => void {
@@ -221,8 +272,9 @@ class SettingsCell {
  * @param ctx - Browser context carrying the shared slot registry.
  */
 export function apply(ctx: ClientContext): void {
-  const config = readBootConfig()
-  const settings = new SettingsCell()
+  const boot = readBootConfig()
+  const config = boot.config
+  const settings = new SettingsCell(boot.preferences)
   const useControlScroll = (): boolean => useSyncExternalStore(
     settings.subscribe,
     () => settings.getSnapshot().controlScroll,
@@ -282,17 +334,18 @@ export function apply(ctx: ClientContext): void {
     }
   })
 
-  // The card talks to the plugin's own endpoints on the shared connection
-  // channel, so the core settings namespace allowlist cannot make it disappear.
-  // The stream still applies with defaults when the optional Settings UI or
-  // Connection is absent.
-  ctx.inject(['slots', 'locale', 'connection'], (settingsCtx) => {
-    const card = new SmoothStreamCardController(
-      // The shared Context augmentation also carries the Host-side Connection
-      // shape. This browser entry runs after the client provider installs its
-      // handle, so narrow through unknown to its client contract here.
-      createSmoothStreamSettingsApi(settingsCtx.get('connection') as unknown as ConnectionHandle),
-    )
+  /**
+   * Wire one settings source into the live preference cell and the diagnostics
+   * bridge. Exactly one source is live per page: the Config projection
+   * (DSH >= 0.1.5) or the plugin's own RPC channel (≤ 0.1.4).
+   * @param slotCtx - Context carrying the slot registry and locale.
+   * @param card - The staged controller over that source.
+   * @returns Disposer releasing the cell, the diagnostics bridge, and the controller.
+   */
+  const mountSettingsCard = (
+    slotCtx: ClientContext,
+    card: SmoothStreamCardController,
+  ): (() => void) => {
     const detachSettings = settings.attach(card)
     const syncDebug = (): void => {
       const snapshot = card.getSnapshot()
@@ -313,18 +366,11 @@ export function apply(ctx: ClientContext): void {
     const detachDebug = card.subscribe(syncDebug)
     syncDebug()
     card.start()
-    settingsCtx.effect(() => settingsCtx.locale.register(SETTINGS_NS, { zh, en }), 'dsh-smooth-stream: settings dictionaries')
-    settingsCtx.slots.inject('settings.plugin.item', () => settingsCtx.slots.register({
-      name: 'settings.plugin.item',
-      id: 'smooth-stream',
-      key: STREAM_SETTINGS_NS,
-      order: 30,
-      locale: SETTINGS_NS,
-      inject: () => card.inject(),
-    // Older Harness declares this slot as a list (`id`); newer Harness uses a
-    // keyed slot filtered by the Host settings namespace (`key`).
-    } as never, SmoothStreamCard))
-    settingsCtx.slots.inject('conversation.session.header.utilities', () => settingsCtx.slots.register({
+    slotCtx.effect(
+      () => slotCtx.locale.register(SETTINGS_NS, { zh, en }),
+      'dsh-smooth-stream: settings dictionaries',
+    )
+    const detachPanel = slotCtx.slots.inject('conversation.session.header.utilities', () => slotCtx.slots.register({
       name: 'conversation.session.header.utilities',
       id: 'smooth-stream-debug',
       order: 40,
@@ -332,11 +378,77 @@ export function apply(ctx: ClientContext): void {
       inject: () => debugRuntime.panelFace(),
     }, DebugPanel))
     return () => {
+      detachPanel()
       card.stop()
       detachDebug()
       detachSettings()
       detachBinding()
     }
+  }
+
+  // One settings surface per generation, and the kernel picks it — by waiting,
+  // never by guessing. Each generation is identified by something that ONLY it
+  // has, and each branch waits for its own marker for as long as the client
+  // graph takes:
+  //
+  //  * DSH >= 0.1.5 provides `configForms`: this entry's volatile Config is
+  //    served as a settings document, and the Plugins page hosts the entry's
+  //    own page (`plugins.item`, id = the settings namespace).
+  //  * ≤ 0.1.4 declares the `settings.plugin.item` list this plugin's legacy
+  //    card registers into, and has no Config projection at all.
+  //
+  // Asking "is it here yet?" once from either side is what broke: the service
+  // and this half are not ordered against each other, so a snapshot check
+  // committed to the retired RPC surface on a kernel that mounts the modern one
+  // a moment later — the card vanished and the settings read hit a route that
+  // generation no longer serves.
+  ctx.inject(['slots', 'locale', 'configForms'], (formCtx) => {
+    const card = new SmoothStreamCardController(createConfigFormSettingsApi(
+      formCtx.configForms.get(STREAM_CONFIG_ENTRY_ID) as unknown as ConfigFormScope,
+      { version: boot.version, installation: 'unmanaged' },
+    ))
+    const detachCard = mountSettingsCard(formCtx, card)
+    const unregisterPage = formCtx.slots.inject('plugins.item' as never, () => formCtx.slots.register({
+      name: 'plugins.item',
+      id: STREAM_CONFIG_ENTRY_ID,
+      order: 40,
+      label: () => formCtx.locale.bind(SETTINGS_NS)('title'),
+      locale: SETTINGS_NS,
+      inject: () => card.inject(),
+    } as never, SmoothStreamCard))
+    return () => {
+      unregisterPage()
+      detachCard()
+    }
+  })
+
+  ctx.inject(['slots', 'locale', 'connection'], (settingsCtx) => {
+    let detachCard: (() => void) | undefined
+    // The old list is the marker: a kernel without the Config projection
+    // declares it during startup, and a kernel with one never does — so this
+    // branch mounts nothing at all on the generation that has a served
+    // document, and needs no clock to know that.
+    settingsCtx.slots.inject('settings.plugin.item', () => {
+      if (settingsCtx.get('configForms') !== undefined) return () => {}
+      const card = new SmoothStreamCardController(
+        // The shared Context augmentation also carries the Host-side Connection
+        // shape. This browser entry runs after the client provider installs its
+        // handle, so narrow through unknown to its client contract here.
+        createSmoothStreamSettingsApi(settingsCtx.get('connection') as unknown as ConnectionHandle),
+      )
+      detachCard = mountSettingsCard(settingsCtx, card)
+      return settingsCtx.slots.register({
+        name: 'settings.plugin.item',
+        id: 'smooth-stream',
+        key: STREAM_SETTINGS_NS,
+        order: 30,
+        locale: SETTINGS_NS,
+        inject: () => card.inject(),
+      // Older Harness declares this slot as a list (`id`); newer Harness uses a
+      // keyed slot filtered by the Host settings namespace (`key`).
+      } as never, SmoothStreamCard)
+    })
+    return () => { detachCard?.() }
   })
 
   const configured = function StreamConfiguredView(props: AssistantProps) {

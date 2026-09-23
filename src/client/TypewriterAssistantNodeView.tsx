@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react'
-import { IconThinkOutline14, JsonBlock, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
+import { JsonBlock, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconThink14 } from './harnessIcons.ts'
 import type { ChatNodeViewProps, TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { AnimatedDisclosure } from './AnimatedDisclosure.tsx'
 import { notifyFollowCommit } from './teleprompterGlide.ts'
@@ -585,7 +586,7 @@ function AnimatedReasoning({
           leadingClassName={css.thinkLeading}
           titleClassName={css.thinkTitle}
           chevronClassName={css.thinkChevron}
-          icon={<IconThinkOutline14 size={14} />}
+          icon={<IconThink14 />}
           // `message.think` is not in the `conversation` key union this prop is
           // typed with: no Harness version owns it there. On 0.1.5+ it lives in
           // the `chat` namespace, and on older builds only this plugin's own
@@ -640,6 +641,7 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   controlScroll = true,
   motionPreference = DEFAULT_STREAM_SETTINGS.motionPreference,
   node,
+  groupPart,
   useTurnData,
   openFile,
   renderMessageImages,
@@ -656,6 +658,14 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   logarithmicFade?: boolean
   controlScroll?: boolean
   motionPreference?: StreamMotionPreference
+  /**
+   * Which member of the assistant node this render is: the split-chat engine
+   * (DSH ≥ 0.1.5) draws the inline Think row and the answer as two members of
+   * one node key. Declared here rather than taken from `ChatNodeViewProps`
+   * because the pinned chat contract this package is type-checked against
+   * predates the field; kernels that do not split simply never pass it.
+   */
+  groupPart?: string
 }) {
   const data = node.data
   const streaming = data.status === 'running'
@@ -722,14 +732,28 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
 
   const rendered: ReactNode[] = []
   const last = data.blocks.length - 1
+  // The split-chat engine renders ONE assistant node as two group members that
+  // share its key: `reasoning` (the inline Think row, projected into the Turn's
+  // process disclosure) and `response` (the answer). The shipped renderer
+  // partitions the block list for each member and omission is not cosmetic: a
+  // member that ignores its part renders the other member's blocks too, so the
+  // answer would appear inside the process fold and the Think row twice. Both
+  // the block loop and the follow-owner scan below use this same partition, so
+  // ownership lands on a block this member actually draws.
+  const rendersBlock = (kind: string | undefined): boolean => groupPart === 'reasoning'
+    ? kind === 'reasoning'
+    : groupPart === 'response'
+      ? kind !== 'reasoning'
+      : true
   let lastFollow = -1
   for (let index = 0; index < data.blocks.length; index += 1) {
     const kind = data.blocks[index]?.kind
-    if (kind === 'text' || kind === 'reasoning') lastFollow = index
+    if ((kind === 'text' || kind === 'reasoning') && rendersBlock(kind)) lastFollow = index
   }
   for (let index = 0; index < data.blocks.length; index += 1) {
     const block = data.blocks[index]
     if (block === undefined) continue
+    if (!rendersBlock(block.kind)) continue
     switch (block.kind) {
       case 'text':
         if (!streaming && block.text.trim() === '') break

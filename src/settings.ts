@@ -10,6 +10,68 @@
 /** Settings namespace registered by the Host and served through the plugin RPC. */
 export const STREAM_SETTINGS_NS = 'smooth-stream'
 
+/**
+ * Profile entry whose Config carries the live preferences on the generations
+ * where settings are a Config projection (DSH >= 0.1.5). The value is the
+ * bundle patch's own insert id, which is also the settings namespace the
+ * Plugins page addresses and the id its `plugins.item` form is looked up by.
+ */
+export const STREAM_CONFIG_ENTRY_ID = 'smooth-stream'
+
+/**
+ * Preferences a user edits live through the Host settings document. On the
+ * Config-projection generation these are `volatile()` Config fields of
+ * {@link STREAM_CONFIG_ENTRY_ID}: the Host serves them to the browser, persists
+ * a write through the active profile's Cordis patch, and fences it by revision.
+ */
+export type StreamPreferenceKey =
+  | 'enabled'
+  | 'controlScroll'
+  | 'motionPreference'
+  | 'thinkAutoExpand'
+  | 'logarithmicFade'
+
+/** Every live preference, in the order a settings page renders them. */
+export const STREAM_PREFERENCE_KEYS: readonly StreamPreferenceKey[] = [
+  'enabled',
+  'controlScroll',
+  'motionPreference',
+  'thinkAutoExpand',
+  'logarithmicFade',
+]
+
+/** The live preferences alone, as the Config projection carries them. */
+export type StreamPreferences = Pick<StreamSettings, StreamPreferenceKey>
+
+/**
+ * Project a settings section onto the live preferences.
+ *
+ * The document is authored by the Host schema, so a field that does not hold
+ * what this generation expects means a version mismatch rather than user
+ * input: each field falls back to its own shared default and the plugin stays
+ * usable instead of rendering a half-configured stream.
+ * @param section - raw section value, or undefined before the first read.
+ * @returns Every preference, each defaulted independently.
+ */
+export function readPreferences(
+  section: Record<string, unknown> | undefined,
+): StreamPreferences {
+  const boolean = (key: 'enabled' | 'controlScroll' | 'thinkAutoExpand' | 'logarithmicFade'): boolean => {
+    const value = section?.[key]
+    return typeof value === 'boolean' ? value : DEFAULT_STREAM_SETTINGS[key]
+  }
+  const motion = section?.motionPreference
+  return {
+    enabled: boolean('enabled'),
+    controlScroll: boolean('controlScroll'),
+    motionPreference: motion === 'auto' || motion === 'force-smooth' || motion === 'force-reduced'
+      ? motion
+      : DEFAULT_STREAM_SETTINGS.motionPreference,
+    thinkAutoExpand: boolean('thinkAutoExpand'),
+    logarithmicFade: boolean('logarithmicFade'),
+  }
+}
+
 /** Runtime knobs exposed only while the diagnostics switch is enabled. */
 export interface StreamDebugTuning {
   /** Multiplier applied to the reveal cadence (1 = preset default). */
@@ -103,4 +165,13 @@ export const DEFAULT_STREAM_SETTINGS: StreamSettings = {
   logarithmicFade: false,
   debugEnabled: false,
   debugTuning: DEFAULT_STREAM_DEBUG_TUNING,
+}
+
+/** Defaults of the live preferences, shared by the Host schema and the browser. */
+export const DEFAULT_STREAM_PREFERENCES: StreamPreferences = {
+  enabled: DEFAULT_STREAM_SETTINGS.enabled,
+  controlScroll: DEFAULT_STREAM_SETTINGS.controlScroll,
+  motionPreference: DEFAULT_STREAM_SETTINGS.motionPreference,
+  thinkAutoExpand: DEFAULT_STREAM_SETTINGS.thinkAutoExpand,
+  logarithmicFade: DEFAULT_STREAM_SETTINGS.logarithmicFade,
 }

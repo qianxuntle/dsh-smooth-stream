@@ -41,7 +41,7 @@ import {
 import { apply, inject } from '../src/client/index.ts'
 import { isFollowableChatNode, isGrowingChatNode, wrapFollowNodeView } from '../src/client/TypewriterToolNodeView.tsx'
 import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL } from '../src/config.ts'
-import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING, DEFAULT_STREAM_PREFERENCES, STREAM_PREFERENCE_KEYS } from '../src/settings.ts'
 import { debugRuntime } from '../src/client/debugRuntime.ts'
 import { Config } from '../src/plugin.ts'
 import { useProgressiveDomText } from '../src/client/useProgressiveDomText.ts'
@@ -1075,6 +1075,64 @@ describe('assistant renderer', () => {
     expect(view.container.querySelector('[data-disclosure-row]')?.getAttribute('aria-expanded')).toBe('false')
     expect(view.getByText('first line')).toBeTruthy()
     expect(view.container.querySelector('[data-disclosure-content]')?.hasAttribute('data-collapsed')).toBe(true)
+  })
+
+  /**
+   * The split-chat engine draws ONE assistant node as two members that share
+   * its key: `reasoning` (the inline Think row, which the Turn's process
+   * disclosure owns) and `response` (the answer). Rendering both members from
+   * the same block list put the answer inside the process fold and drew the
+   * Think row twice.
+   */
+  it('renders only the response member blocks for the response group part', () => {
+    const think = { kind: 'reasoning', text: 'reasoning body' }
+    const view = render(
+      <TypewriterAssistantNodeView
+        {...assistantProps('settled', [think, { kind: 'text', text: 'the answer' }])}
+        groupPart="response"
+      />,
+    )
+    expect(view.container.querySelector('[data-variant="think"]')).toBeNull()
+    expect(view.container.querySelector('[data-disclosure-content]')).toBeNull()
+    expect(view.getByText('the answer')).toBeTruthy()
+  })
+
+  it('auto-expands the reasoning member Think row while reasoning streams', () => {
+    const think = { kind: 'reasoning', text: 'reasoning body' }
+    const view = render(
+      <TypewriterAssistantNodeView
+        {...assistantProps('running', [think])}
+        groupPart="reasoning"
+      />,
+    )
+    expect(view.container.querySelector('[data-variant="think"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-disclosure-content]')).not.toBeNull()
+    expect(view.container.querySelector('[data-disclosure-row]')?.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('keeps the answer out of the reasoning member once it starts', () => {
+    const think = { kind: 'reasoning', text: 'reasoning body' }
+    const view = render(
+      <TypewriterAssistantNodeView
+        {...assistantProps('running', [think, { kind: 'text', text: 'the answer' }])}
+        groupPart="reasoning"
+      />,
+    )
+    // The member draws its own part only; the answer belongs to the response
+    // member, and the row collapses because the Think block is no longer the
+    // streaming tail.
+    expect(view.queryByText('the answer')).toBeNull()
+    expect(view.container.querySelector('[data-variant="think"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-disclosure-row]')?.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('renders every block when the kernel does not split the node', () => {
+    const think = { kind: 'reasoning', text: 'reasoning body' }
+    const view = render(
+      <TypewriterAssistantNodeView {...assistantProps('settled', [think, { kind: 'text', text: 'the answer' }])} />,
+    )
+    expect(view.container.querySelector('[data-variant="think"]')).not.toBeNull()
+    expect(view.getByText('the answer')).toBeTruthy()
   })
 
   it('keeps a streaming Think visually still when its visible height does not grow', async () => {
@@ -3364,7 +3422,7 @@ describe('client plugin lifecycle', () => {
 describe('plugin Config schema', () => {
   it('fills defaults when the overlay config is omitted', () => {
     const resolved = Config({} as never)
-    expect(resolved).toEqual(DEFAULT_STREAM_CONFIG)
+    expect(resolved).toEqual({ ...DEFAULT_STREAM_CONFIG, ...DEFAULT_STREAM_PREFERENCES })
   })
 
   it('accepts a full override and rejects invalid values', () => {
@@ -3374,6 +3432,11 @@ describe('plugin Config schema', () => {
       revealCharsPerSec: 60,
       scrollSpeedPxPerSec: 100,
       maxScrollSpeedPxPerSec: 400,
+      enabled: false,
+      controlScroll: false,
+      motionPreference: 'force-smooth',
+      thinkAutoExpand: false,
+      logarithmicFade: true,
     })
     expect(resolved).toEqual({
       mode: 'teleprompter',
@@ -3381,11 +3444,42 @@ describe('plugin Config schema', () => {
       revealCharsPerSec: 60,
       scrollSpeedPxPerSec: 100,
       maxScrollSpeedPxPerSec: 400,
+      enabled: false,
+      controlScroll: false,
+      motionPreference: 'force-smooth',
+      thinkAutoExpand: false,
+      logarithmicFade: true,
     })
     expect(() => Config({ mode: 'diagonal' } as never)).toThrow()
     expect(() => Config({ scrollSpeedPxPerSec: 0 } as never)).toThrow()
     expect(() => Config({ maxScrollSpeedPxPerSec: 9000 } as never)).toThrow()
     expect(() => Config({ revealCharsPerSec: 0 } as never)).toThrow()
+    expect(() => Config({ motionPreference: 'sometimes' } as never)).toThrow()
+    expect(() => Config({ thinkAutoExpand: 'yes' } as never)).toThrow()
+  })
+
+  /**
+   * The whole point of this port: a preference the Host does not serve as a
+   * live field never reaches the browser, so the Plugins page cannot show it
+   * and a choice cannot be read back. Volatility rides `meta`, and the pinned
+   * schemastery has no `.volatile()` builder — the schema must still end up
+   * flagged, on either copy.
+   */
+  it('marks every live preference as a served settings field', () => {
+    // `toJSON` is a reference graph: the root node's `dict` holds ids into
+    // `refs`, which is the same shape the Host projection rehydrates.
+    const json = Config.toJSON() as unknown as {
+      uid?: number
+      refs?: Record<string, { meta?: { volatile?: boolean }, dict?: Record<string, number> }>
+    }
+    const nodeOf = (id: number | undefined): { meta?: { volatile?: boolean } } | undefined =>
+      id === undefined ? undefined : json.refs?.[String(id)]
+    const dict = json.refs?.[String(json.uid)]?.dict ?? {}
+    for (const key of STREAM_PREFERENCE_KEYS) {
+      expect(nodeOf(dict[key])?.meta?.volatile, `${key} must be volatile`).toBe(true)
+    }
+    // Composition-only fields stay out of the settings projection.
+    expect(nodeOf(dict.mode)?.meta?.volatile).toBeUndefined()
   })
 })
 
