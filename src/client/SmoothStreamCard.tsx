@@ -6,11 +6,10 @@
  *
  * Two generations render it. ≤ 0.1.4 lists plugin cards inside the settings
  * section (`settings.plugin.item`): the entry owns its collapsible card. ≥
- * 0.1.5 lists an official plugin on the Plugins page (`plugins.item`) and asks
- * each entry twice — once for the one-liner on the plugin's card (`summary`),
- * once for the body of the plugin's own page (`page`), whose title, icon, and
- * crumb the page draws itself. Both views come from the same staged state, so
- * the switches behave identically wherever the user finds them.
+ * 0.1.5 renders the entry as the configuration of the bundle's own row on the
+ * Plugins page (`plugins.row.config`): the row gains a Configure control that
+ * opens the entry's page. Both views come from the same staged state, so the
+ * switches behave identically wherever the user finds them.
  */
 
 import { useState } from 'react'
@@ -28,10 +27,10 @@ export type SmoothStreamCardProps =
   & {
     /**
      * Which view the Plugins page asks for: `summary` is the entry's one-liner
-     * on its card, `page` is the body of the plugin's own page. Declared here
-     * rather than taken from the pinned slot contract, which predates the
-     * Plugins page; the legacy settings list never passes it and keeps the
-     * self-contained card.
+     * on its row's page, `page` is the body of the plugin's own configuration
+     * page. Declared here rather than taken from the pinned slot contract,
+     * which predates the Plugins page; the legacy settings list never passes
+     * it and keeps the self-contained card.
      */
     view?: 'summary' | 'page'
   }

@@ -14,7 +14,8 @@ export const STREAM_SETTINGS_NS = 'smooth-stream'
  * Profile entry whose Config carries the live preferences on the generations
  * where settings are a Config projection (DSH >= 0.1.5). The value is the
  * bundle patch's own insert id, which is also the settings namespace the
- * Plugins page addresses and the id its `plugins.item` form is looked up by.
+ * Plugins page addresses and the id its `plugins.row.config` form is looked
+ * up by.
  */
 export const STREAM_CONFIG_ENTRY_ID = 'smooth-stream'
 

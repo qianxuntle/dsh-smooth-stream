@@ -408,16 +408,19 @@ export function apply(ctx: ClientContext): void {
       { version: boot.version, installation: 'unmanaged' },
     ))
     const detachCard = mountSettingsCard(formCtx, card)
-    const unregisterPage = formCtx.slots.inject('plugins.item' as never, () => formCtx.slots.register({
-      name: 'plugins.item',
-      id: STREAM_CONFIG_ENTRY_ID,
-      order: 40,
-      label: () => formCtx.locale.bind(SETTINGS_NS)('title'),
+    // The bundle's own row on the Plugins page gains a Configure control that
+    // opens this entry's page, keyed by `<package name>#<patch row id>` — the
+    // same seat harness-proxy uses. The official-style `plugins.item` card
+    // would put the entry in the Official group instead, where users managing
+    // the installed bundle from its own page never find it.
+    const unregisterRow = formCtx.slots.inject('plugins.row.config', () => formCtx.slots.register({
+      name: 'plugins.row.config',
+      key: 'dsh-smooth-stream#smooth-stream',
       locale: SETTINGS_NS,
       inject: () => card.inject(),
     } as never, SmoothStreamCard))
     return () => {
-      unregisterPage()
+      unregisterRow()
       detachCard()
     }
   })
