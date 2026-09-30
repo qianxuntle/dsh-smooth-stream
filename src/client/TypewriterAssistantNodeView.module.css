@@ -302,8 +302,20 @@
   /* List-item line boxes must retain their full leading. A wrapped inline
    * code element is an inline-flex formatting context; Chromium's
    * text-box-trim can shrink the li's layout box below the code's painted
-   * second line, letting the following item start inside that line. */
-  .root :is(p, h1, h2, h3, h4, h5, h6, blockquote) {
+   * second line, letting the following item start inside that line.
+   *
+   * Replaced content needs the same protection, one size larger. The Host
+   * renders a Markdown image as a `vertical-align: middle` inline-block in its
+   * own paragraph, and `text-box-edge: text` measures the FONT, not the
+   * picture: trim-both collapses that paragraph to a single ~20px line while
+   * the picture still paints, half above and half below the collapsed line.
+   * The picture then covers the heading/list BEFORE it and the paragraph AFTER
+   * it paints across the picture — the "conversation and image embedded
+   * together" report. A browser probe on the shipped rule measured an image
+   * paragraph of 20px whose 342px picture overlapped the heading, the list and
+   * the following paragraph; excluding image-bearing blocks clears all three
+   * and keeps the paragraph at its natural 342px. */
+  .root :is(p, h1, h2, h3, h4, h5, h6, blockquote):not(:has(img, picture, video, canvas, svg, iframe, embed, object, :global(.katex))) {
     text-box-trim: trim-both;
     text-box-edge: text;
   }
