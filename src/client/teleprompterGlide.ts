@@ -121,6 +121,24 @@ export const FOLLOW_SETTLE_EPSILON_PX = 0.25
 export const FOLLOW_SETTLE_QUIET_MS = 240
 
 /**
+ * Hard deadline for the completion settle loop.
+ *
+ * The loop is driven by frame-by-frame progress: it retires the owned runway
+ * and pad back into the layout and exits once all three of lag, reservation
+ * and pad are gone. A host that re-keys the row carrying the margin leaves
+ * that margin unretireable (its element is detached, so removing its style
+ * moves no layout), and a status row present at the same time keeps the
+ * "reserve is gone OR no status" exit gate closed — the loop then reschedules
+ * forever, repainting an O(all rows) pass on every frame of an idle
+ * conversation. That is the long-session frame drop this deadline ends: once
+ * no tracked quantity has moved for this long, the loop lands on the natural
+ * floor exactly like a completed settle does (same terminal call), and stops.
+ * A healthy glide always changes the pad, reservation, lag or extent every
+ * frame, so it never reaches the deadline.
+ */
+export const FOLLOW_SETTLE_STALL_MS = 1200
+
+/**
  * Ceiling for the flow's completion pad. The pad backs the floor so the
  * pinned viewport can follow the reading anchor through host completion
  * commits (row swaps/insertions); capping it bounds the below-fold blank
@@ -425,11 +443,28 @@ function resizeProxyOf(port: HTMLElement): HTMLElement | null {
 export function shiftSurfacesOf(port: HTMLElement): HTMLElement[] {
   const transcript = port.querySelector<HTMLElement>('[data-chat-transcript]')
   if (transcript !== null) return [transcript]
+  const flow = port.querySelector<HTMLElement>('[data-chat-flow]')
+  if (flow === null) {
+    return [...port.querySelectorAll<HTMLElement>('[data-chat-anchor-key]')]
+      .filter(row => row.parentElement?.closest('[data-chat-anchor-key]') === null)
+  }
+  const status = turnStatusOf(port)
+  // Shipped-Harness fast path: every flow child is a top-level anchored row.
+  // One scoped query proves it, so the per-row ancestor walk and the per-row
+  // subtree probe (O(all conversation nodes) together — the resolution the
+  // frame loop, the observers and the settle loop each re-ran per section)
+  // collapse to one children pass on a long transcript.
+  const topLevel = flow.querySelectorAll<HTMLElement>(':scope > [data-chat-anchor-key]')
+  const expected = flow.children.length - (status !== null && status.parentElement === flow ? 1 : 0)
+  if (topLevel.length === expected) {
+    const surfaces: HTMLElement[] = []
+    for (const child of flow.children) {
+      if (child instanceof HTMLElement && child !== status) surfaces.push(child)
+    }
+    return surfaces
+  }
   const anchored = [...port.querySelectorAll<HTMLElement>('[data-chat-anchor-key]')]
     .filter(row => row.parentElement?.closest('[data-chat-anchor-key]') === null)
-  const flow = port.querySelector<HTMLElement>('[data-chat-flow]')
-  if (flow === null) return anchored
-  const status = turnStatusOf(port)
   const anchoredSet = new Set(anchored)
   // One document-order pass: an anchored row, or a foreign child that contains
   // no anchored row of its own (a wrapper around real rows would double-shift
@@ -525,6 +560,8 @@ interface FollowGeometryTick {
   composer: HTMLElement | null | undefined
   userRows: number | undefined
   readingAnchor: HTMLElement | null | undefined
+  /** Flow-child index resolved alongside the anchor (avoids a per-frame map). */
+  readingAnchorIndex: number | undefined
   childIndexes: Map<ChildNode, number> | undefined
 }
 let followGeometryTick: FollowGeometryTick | null = null
@@ -538,8 +575,18 @@ function beginFollowGeometryTick(port: HTMLElement): void {
     composer: undefined,
     userRows: undefined,
     readingAnchor: undefined,
+    readingAnchorIndex: undefined,
     childIndexes: undefined,
   }
+}
+
+/**
+ * Drop the section memo when nothing in this closure will read it again.
+ * Leaving it in place retained the port, every row and every child-index entry
+ * — the whole detached transcript subtree — after the last follower stopped.
+ */
+function endFollowGeometryTick(): void {
+  followGeometryTick = null
 }
 
 function currentFollowGeometryTick(port: HTMLElement): FollowGeometryTick | null {
@@ -586,16 +633,23 @@ function tickCountUserRows(port: HTMLElement): number {
 function tickReadingAnchorOf(port: HTMLElement): HTMLElement | null {
   const tick = currentFollowGeometryTick(port)
   if (tick === null) return readingAnchorOf(port)
-  if (tick.readingAnchor === undefined) tick.readingAnchor = readingAnchorOf(port)
+  if (tick.readingAnchor === undefined) {
+    const resolved = resolveReadingAnchor(port)
+    tick.readingAnchor = resolved.anchor
+    tick.readingAnchorIndex = resolved.index
+  }
   return tick.readingAnchor
 }
 
-/** Flow-child index of `anchor`, served from a per-tick identity map. */
+/** Flow-child index of `anchor`, served from the anchor scan when it produced it. */
 function tickChildIndexBy(port: HTMLElement, anchor: HTMLElement): number {
   const tick = currentFollowGeometryTick(port)
   if (tick === null) {
     const flow = flowElementOf(port)
     return flow === null ? -1 : [...flow.children].indexOf(anchor)
+  }
+  if (tick.readingAnchor === anchor && (tick.readingAnchorIndex ?? -1) >= 0) {
+    return tick.readingAnchorIndex as number
   }
   if (tick.childIndexes === undefined) {
     const flow = tickFlowElementOf(port)
@@ -910,17 +964,33 @@ function completionSettleGuardsPort(port: HTMLElement): boolean {
  * next turn) still takes over normally and the settle yields.
  */
 
-function readingAnchorOf(port: HTMLElement): HTMLElement | null {
+/**
+ * The reading surface is the LAST flow child that is an assistant row or hosts
+ * a Think block, so it is resolved from the tail backwards. The forward walk
+ * this replaces probed every row's subtree (`querySelector`) on every frame of
+ * a long transcript; the tail is normally reached in one or two steps, and the
+ * walk returns the row's child index with it so no per-frame index map is
+ * built either.
+ */
+function resolveReadingAnchor(port: HTMLElement): { anchor: HTMLElement | null; index: number } {
   const flow = flowElementOf(port)
-  if (flow === null) return null
-  let anchor: HTMLElement | null = null
-  for (const child of flow.children) {
+  if (flow === null) return { anchor: null, index: -1 }
+  const children = flow.children
+  for (let index = children.length - 1; index >= 0; index -= 1) {
+    const child = children[index]
     if (!(child instanceof HTMLElement)) continue
-    if (child.getAttribute('data-chat-flow-kind') === 'assistant' || child.querySelector('[data-variant="think"]') !== null) {
-      anchor = child
-    }
+    if (
+      child.getAttribute('data-chat-flow-kind') === 'assistant'
+      || child.querySelector('[data-variant="think"]') !== null
+    ) return { anchor: child, index }
   }
-  return anchor ?? tickShiftSurfacesOf(port).at(-1) ?? null
+  // No assistant row yet (a fresh turn's chrome only): the tail surface is the
+  // best available anchor and its slot is not resolved by this scan.
+  return { anchor: tickShiftSurfacesOf(port).at(-1) ?? null, index: -1 }
+}
+
+function readingAnchorOf(port: HTMLElement): HTMLElement | null {
+  return resolveReadingAnchor(port).anchor
 }
 
 /**
@@ -2701,7 +2771,10 @@ export function useConversationFollow(
     // deferring this first pass would let it unmount unprimed after replacing
     // the previous owner, leaving a large final append at the old scrollTop.
     frame(performance.now())
-    return () => {
+    // Every exit from this cleanup — including the early "another owner holds
+    // the port" returns — must drop the section memo, or its surfaces, anchor
+    // and child-index map keep the whole transcript alive after following ends.
+    const teardownFollow = (): void => {
       if (!controlScrollRef.current) {
         cancelAnimationFrame(rafId)
         if (port !== null) followActivePorts.delete(port)
@@ -2885,6 +2958,7 @@ export function useConversationFollow(
           clearTimeout(interactTimer)
           interactTimer = null
         }
+        endFollowGeometryTick()
       }
       // Re-arm pre-paint observation for the whole completion cascade. The
       // active effect's observers were disconnected above, but status/tail
@@ -2909,6 +2983,12 @@ export function useConversationFollow(
       followCompletionSettleRows.set(host, tickCountUserRows(host))
       handedOff = true
       let settleLast = performance.now()
+      // Stall detection: the signature of every quantity this loop is allowed
+      // to spend. The loop must terminate, so a deadline that no tracked value
+      // has moved for is the one exit an unreleaseable reservation cannot
+      // block (see FOLLOW_SETTLE_STALL_MS).
+      let settleStallSinceMs = settleLast
+      let settleProgress = ''
       // Settle-pad transfer state lives above the completion handoff; the
       // loop below only drives it frame by frame. `settleRetiring` marks the
       // final glide: the cascade has quieted, so the pad that kept every host
@@ -2992,6 +3072,22 @@ export function useConversationFollow(
           // later and no second slow rebound after the cascade quiets.
           if (transferredPx > 0) setFlowPad(host, Math.max(0, flowPadOf(host) - transferredPx))
           reservePx = Math.max(0, reservePx - transferredPx)
+          // A re-keyed row takes the owned margin with it: the registry still
+          // reports its offset, but the element is detached, so releasing it
+          // moves no layout and `transferredPx` stays zero while the
+          // reservation keeps the exit gate closed. The dead margin holds no
+          // scrollable extent, so drop the registry entry and let the landing
+          // proceed instead of spinning on it (same reclaim as the handoff).
+          if (
+            transferredPx <= FOLLOW_SETTLE_EPSILON_PX
+            && reservePx > FOLLOW_SETTLE_EPSILON_PX
+            && Math.max(0, host.scrollHeight - animatedH - runwayOffsetOf(host)) <= FOLLOW_SETTLE_EPSILON_PX
+          ) {
+            if (pruneDeadRunway(host)) {
+              followTrace('settle-dead-runway', { reserve: Math.round(reservePx) })
+              reservePx = 0
+            }
+          }
           // targetHeight = scrollHeight - runway. The equal margin-to-pad
           // transfer keeps scrollHeight fixed and lowers runway by δ, so the
           // logical extent rises by exactly δ (not 2δ). Both this rebase and
@@ -3002,6 +3098,35 @@ export function useConversationFollow(
         }
         const runwayOffset = runwayOffsetOf(host)
         const lag = Math.max(0, host.scrollHeight - animatedH - runwayOffset)
+        // Stall guard: a settle that can spend nothing is finished in every
+        // sense that matters to the reader, so it must not keep the frame loop
+        // alive. Landing through the same terminal call as a completed settle
+        // keeps the visual result identical (natural floor, motion cleared).
+        const progress = `${Math.round(reservePx)}|${Math.round(flowPadOf(host))}|${Math.round(lag)}|${Math.round(animatedH)}|${settleRetiring}`
+        if (progress !== settleProgress) {
+          settleProgress = progress
+          settleStallSinceMs = now
+        } else if (now - settleStallSinceMs >= FOLLOW_SETTLE_STALL_MS) {
+          followTrace('settle-stall', {
+            reserve: Math.round(reservePx),
+            pad: Math.round(flowPadOf(host)),
+            lag: Math.round(lag),
+            status: settleStatus !== null,
+          })
+          pruneDeadRunway(host)
+          reservePx = 0
+          setFlowPad(host, 0)
+          restoreRunway(host)
+          animatedH = host.scrollHeight
+          velocityPxPerSec = 0
+          finishAtNaturalFloor(host, !startedAsEntrance, !hostOwnsScroll)
+          followCompletionSettle.delete(host)
+          followLeaders.delete(host)
+          releaseRevealScale()
+          debugRuntime.reportFollow(host, null)
+          stopSettleListeners()
+          return
+        }
         // PAD RETIREMENT (the final glide of 收尾归位): cascade quiet, drain
         // closed — the pad that kept every host commit pixel-stable is handed
         // back to the layout at the bounded settle rate. The floor sinks with
@@ -3087,6 +3212,13 @@ export function useConversationFollow(
         requestAnimationFrame(settleFrame)
       }
       requestAnimationFrame(settleFrame)
+    }
+    return () => {
+      try {
+        teardownFollow()
+      } finally {
+        endFollowGeometryTick()
+      }
     }
   }, [active, rootRef, speedCpsRef, revealScaleRef, predictive, predictiveRef, controlScroll])
 
