@@ -268,6 +268,59 @@ it.each(['text', 'reasoning'])('integrates with real %s and clears on interrupti
   expect(ranges()).toHaveLength(0)
 })
 
+/**
+ * A row that settles and then streams again must fade its new text: re-arming
+ * a primed controller used to retire it between the priming call and the
+ * activation, leaving the resumed reply without any fade.
+ */
+it('fades new text after a settled row is re-activated', () => {
+  const view = render(<FadeToggleProbe active text="基线" />)
+  tick(96)
+  expect(ranges().length).toBeGreaterThan(0)
+  tick(400)
+  expect(ranges()).toHaveLength(0)
+  // Settle: the owned controller retires once its last range is gone.
+  view.rerender(<FadeToggleProbe active={false} text="基线" />)
+  tick(400)
+  expect(ranges()).toHaveLength(0)
+  // Re-activate, then append: the appended graphemes fade.
+  view.rerender(<FadeToggleProbe active text="基线" />)
+  view.rerender(<FadeToggleProbe active text="基线新增文字" />)
+  tick(16)
+  // Ranges are collected newest-bucket-first; the covered text is the append.
+  expect(ranges().map(range => range.toString()).reverse().join('')).toBe('新增文字')
+})
+
+function FadeToggleProbe({ active, text }: { active: boolean; text: string }) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  useLogarithmicFade(rootRef, true, active, undefined)
+  return <div ref={rootRef}>{text}</div>
+}
+
+/**
+ * A settled reply must not keep a subtree observer for the rest of the
+ * session: with an owner that can drop its reference, the controller retires
+ * once its last range has faded and stays silent afterwards.
+ */
+it('retires an owned controller after its last range fades while inactive', () => {
+  const root = document.createElement('div')
+  root.textContent = '文'.repeat(200)
+  document.body.append(root)
+  let retired = 0
+  const controller = LogarithmicFadeController.create(root, () => { retired += 1 })!
+  controllers.push(controller)
+  controller.update(true, true, 600)
+  expect(ranges().length).toBeGreaterThan(0)
+  tick(128)
+  controller.update(true, false, 35)
+  tick(128)
+  expect(ranges()).toHaveLength(0)
+  expect(retired).toBe(1)
+  // Released: a later activation cannot resurrect the disposed instance.
+  controller.update(true, true, 600)
+  expect(ranges()).toHaveLength(0)
+})
+
 it('bypasses reduced motion, disabled fade and history', () => {
   const blocks = [{ kind: 'text', text: '历史消息' }]
   const view = render(<TypewriterAssistantNodeView {...assistantProps(blocks, 'settled')} />)
