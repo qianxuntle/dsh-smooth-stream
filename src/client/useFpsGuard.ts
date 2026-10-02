@@ -81,7 +81,10 @@ export function useFpsGuard(active: boolean): {
     )
     observer.observe(element)
     return () => observer.disconnect()
-  })
+    // `active` is the only thing that can re-point the observed element across
+    // a message's life; without a dependency list this built, observed and
+    // tore down an IntersectionObserver on every streaming re-render.
+  }, [active])
 
   const shouldHoldBack = useCallback(() => {
     return active && fpsRef.current.degraded && !visibleRef.current

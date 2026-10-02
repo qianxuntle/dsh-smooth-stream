@@ -89,18 +89,47 @@ export class LogarithmicFadeController {
   private speedCps = 100
   private pausedAt: number | null = null
   private disposed = false
+  /** Set by the observer; a render alone never re-derives unchanged content. */
+  private dirty = true
   private readonly observer: MutationObserver
 
-  private constructor(private readonly root: HTMLElement, private readonly scheduler: Scheduler) {
+  private constructor(
+    private readonly root: HTMLElement,
+    private readonly scheduler: Scheduler,
+    private readonly onRetire: (() => void) | undefined,
+  ) {
     scheduler.clients.add(this)
     const win = root.ownerDocument.defaultView as Window & typeof globalThis
-    this.observer = new win.MutationObserver(() => { this.reconcile() })
+    this.observer = new win.MutationObserver(() => {
+      this.dirty = true
+      this.reconcile()
+    })
     this.observer.observe(root, { subtree: true, childList: true, characterData: true })
   }
 
-  static create(root: HTMLElement): LogarithmicFadeController | null {
+  static create(root: HTMLElement, onRetire?: () => void): LogarithmicFadeController | null {
     const scheduler = schedulerFor(root)
-    return scheduler === null ? null : new LogarithmicFadeController(root, scheduler)
+    return scheduler === null ? null : new LogarithmicFadeController(root, scheduler, onRetire)
+  }
+
+  /** True once this controller owns no range and has no frame scheduled. */
+  idle(): boolean {
+    return this.characters.length === 0 && !this.scheduler.pending.has(this)
+  }
+
+  /**
+   * Adopt the current DOM as already read, without admitting a character.
+   *
+   * Activating midway through a message must not replay its readable text. A
+   * priming `update(false, false)` used to do this, but an inactive controller
+   * with no range now retires — correct for a settled row, fatal for a row that
+   * is only being re-armed, because the retirement lands between the priming
+   * call and the activation that follows it.
+   */
+  prime(): void {
+    if (this.disposed) return
+    this.dirty = false
+    this.previous = this.root.textContent ?? ''
   }
 
   update(enabled: boolean, active: boolean, speedCps = 100, paused = false): void {
@@ -111,9 +140,22 @@ export class LogarithmicFadeController {
       for (const character of this.characters) character.born += pauseDuration
       this.pausedAt = null
     }
+    // A settled row re-renders without its text changing on every later
+    // commit; re-deriving the whole message (text copy, TreeWalker, grapheme
+    // segmentation) for an unchanged row is what made a long conversation slow
+    // down. The observer marks the content dirty, so a real DOM mutation still
+    // reconciles even when the render itself carries no input change, and a
+    // LIVE stream never takes this path — its commit is authoritative.
+    const unchanged = !this.dirty
+      && !active
+      && this.enabled === enabled
+      && this.active === active
+      && this.speedCps === speedCps
+      && this.characters.length === 0
     this.enabled = enabled
     this.active = active
     this.speedCps = speedCps
+    if (unchanged) return
     this.reconcile()
   }
 
@@ -147,6 +189,7 @@ export class LogarithmicFadeController {
 
   private reconcile(): void {
     if (this.disposed) return
+    this.dirty = false
     const text = this.root.textContent ?? ''
     const previous = this.previous
     this.previous = text
@@ -233,8 +276,30 @@ export class LogarithmicFadeController {
       }
       return true
     })
-    if (this.characters.length === 0) this.restoreColors()
+    if (this.characters.length === 0) {
+      this.restoreColors()
+      // A settled row admits no new character, so a controller whose last
+      // range has just faded is pure retention: it still holds a subtree
+      // MutationObserver and the rendered text of one reply. One such
+      // controller per reply streamed in the session is exactly what degraded
+      // long conversations. The owner re-arms on the next activation, and its
+      // commit gate keeps a settled row from replaying.
+      if (!this.active) this.retireIfOwned()
+    }
     return this.characters.length > 0
+  }
+
+  /**
+ * Retire a controller that has painted its last range while nothing is being
+ * admitted — but only when its owner can drop the reference (`onRetire`).
+ * An autonomously created controller has no owner to notify, so it keeps the
+ * legacy lifetime instead of being left as a disposed object in someone's
+ * field.
+ */
+  private retireIfOwned(): void {
+    if (this.onRetire === undefined || this.active) return
+    this.dispose()
+    this.onRetire()
   }
 
   private stopIfIdle(): void {
@@ -283,11 +348,22 @@ export function useLogarithmicFade(
     const root = rootRef.current
     // Settled history allocates neither observers nor highlight buckets.
     if (controller.current === null && root !== null && enabled && active) {
-      controller.current = LogarithmicFadeController.create(root)
+      controller.current = LogarithmicFadeController.create(root, () => { controller.current = null })
       // Enabling midway through a message must not replay readable text.
-      if (committed.current) controller.current?.update(false, false)
+      if (committed.current) controller.current?.prime()
     }
-    controller.current?.update(enabled, active, speedCpsRef?.current, paused)
+    const current = controller.current
+    if (current !== null) {
+      current.update(enabled, active, speedCpsRef?.current, paused)
+      // A row that no longer streams owns nothing: keeping its controller (and
+      // its subtree observer) until unmount is what accumulated per-message
+      // state across a long session. Disposal is invisible — it only runs once
+      // the last range has faded, or when the effect is switched off.
+      if (!enabled || (!active && current.idle())) {
+        current.dispose()
+        controller.current = null
+      }
+    }
     committed.current = true
   })
 }

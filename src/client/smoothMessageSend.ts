@@ -113,11 +113,26 @@ export function installSmoothMessageSend(): () => void {
     return state
   }
 
+  /** Drop one flow's strong reference once its subtree has left the document. */
+  const forgetFlow = (flow: HTMLElement): void => {
+    states.get(flow)?.animation?.cancel()
+    states.delete(flow)
+    resize?.unobserve(flow)
+    flows.delete(flow)
+  }
+
   for (const flow of document.querySelectorAll<HTMLElement>('[data-chat-flow]')) attach(flow)
 
   const onScroll = (event: Event): void => {
     if (!(event.target instanceof HTMLElement)) return
+    // A conversation switch detaches its flow subtree; without this prune the
+    // set kept every transcript this page had ever shown alive, and every
+    // captured scroll event walked all of them.
     for (const flow of flows) {
+      if (!flow.isConnected) {
+        forgetFlow(flow)
+        continue
+      }
       const state = states.get(flow)
       if (state?.scrollport === event.target) state.scrollTop = event.target.scrollTop
     }
@@ -128,6 +143,14 @@ export function installSmoothMessageSend(): () => void {
     const insertions = new Map<HTMLElement, HTMLElement>()
     const newFlows = new Set<HTMLElement>()
     for (const record of records) {
+      for (const node of record.removedNodes) {
+        if (!(node instanceof HTMLElement)) continue
+        // Still connected means the task re-parented it — not a removal.
+        if (node.matches('[data-chat-flow]') && !node.isConnected) forgetFlow(node)
+        for (const flow of node.querySelectorAll<HTMLElement>('[data-chat-flow]')) {
+          if (!flow.isConnected) forgetFlow(flow)
+        }
+      }
       for (const node of record.addedNodes) {
         if (!(node instanceof HTMLElement)) continue
         if (node.matches('[data-chat-flow]')) newFlows.add(node)

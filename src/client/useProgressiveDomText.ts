@@ -9,11 +9,18 @@
  */
 
 import { useLayoutEffect, type RefObject } from 'react'
-import { computeAdaptiveQueueStep } from './useSmoothStreamContent.ts'
+import { computeAdaptiveQueueStep, countChars } from './useSmoothStreamContent.ts'
 import { debugRuntime } from './debugRuntime.ts'
 
 interface TextRevealRecord {
-  chars: readonly string[]
+  /**
+   * The committed prefix as code points while this row is revealing; `null`
+   * once the row has settled. A settled row only needs to know what it already
+   * showed so a later re-activation does not replay it, and keeping one array
+   * element per code point per Text node alive for every row streamed in the
+   * session is what made a long conversation's mutations expensive.
+   */
+  chars: readonly string[] | null
   full: string
   /** Revealed prefix length in code points (indexes into `chars`). */
   shown: number
@@ -51,6 +58,17 @@ function commonPrefix(left: readonly string[], right: readonly string[]): number
   const limit = Math.min(left.length, right.length)
   let index = 0
   while (index < limit && left[index] === right[index]) index += 1
+  return index
+}
+
+/** Common code-point prefix of a settled record's text and new renderer text. */
+function commonPrefixWithString(left: string, right: readonly string[]): number {
+  const limit = right.length
+  let index = 0
+  for (const char of left) {
+    if (index >= limit || right[index] !== char) break
+    index += 1
+  }
   return index
 }
 
@@ -93,11 +111,12 @@ export function useProgressiveDomText(
 
     const settle = (text: Text): void => {
       if (!revealable(text, root)) return
-      const chars = [...text.data]
-      records.set(text, { chars, full: text.data, shown: chars.length, units: text.data.length })
+      // Lightweight on purpose: a settled row keeps no code-point array and no
+      // observer, only the text it already showed.
+      records.set(text, { chars: null, full: text.data, shown: countChars(text.data), units: text.data.length })
     }
 
-    const snapshotVisible = (): void => {
+    const snapshotSettled = (): void => {
       const current = new Set<Text>()
       forEachText(root, (text) => {
         if (!revealable(text, root)) return
@@ -109,15 +128,39 @@ export function useProgressiveDomText(
       }
     }
 
-    if (!enabled) {
-      snapshotVisible()
-      const observer = typeof MutationObserver === 'undefined'
-        ? null
-        : new MutationObserver(snapshotVisible)
-      observer?.observe(root, { childList: true, characterData: true, subtree: true })
-      return () => {
-        observer?.disconnect()
+    /**
+     * Keep the settled baseline in step with the DOM, one mutation at a time.
+     * The walk this replaces re-read every Text of the row (allocating a
+     * code-point array for each) on EVERY mutation of a settled row — the
+     * per-row cost that accumulated for every reply a session had streamed.
+     * Handling only the mutated nodes keeps the same contract: text that
+     * became readable while follow was off must never be blanked and replayed.
+     */
+    const trackSettled = (mutations: MutationRecord[]): void => {
+      for (const mutation of mutations) {
+        if (mutation.type === 'characterData') {
+          const text = mutation.target as Text
+          if (revealable(text, root)) settle(text)
+          continue
+        }
+        for (const added of mutation.addedNodes) {
+          forEachText(added, (text) => { if (revealable(text, root)) settle(text) })
+        }
+        for (const removed of mutation.removedNodes) {
+          forEachText(removed, (text) => { records.delete(text) })
+        }
       }
+    }
+
+    if (!enabled) {
+      // Settled rows own no reveal loop and no per-frame work; they only keep
+      // this baseline current so a later activation does not replay what the
+      // reader has already seen.
+      snapshotSettled()
+      if (typeof MutationObserver === 'undefined') return
+      const observer = new MutationObserver(trackSettled)
+      observer.observe(root, { childList: true, characterData: true, subtree: true })
+      return () => { observer.disconnect() }
     }
 
     const pending = new Set<Text>()
@@ -169,7 +212,10 @@ export function useProgressiveDomText(
       const chars = [...full]
       const preserved = preserve === undefined
         ? 0
-        : Math.min(preserve.shown, commonPrefix(preserve.chars, chars))
+        : preserve.chars === null
+          // Settled baseline: the record only kept the text it already showed.
+          ? Math.min(preserve.shown, commonPrefixWithString(preserve.full, chars))
+          : Math.min(preserve.shown, commonPrefix(preserve.chars, chars))
       // Prefix materialization is O(preserved) here — a rare renderer
       // re-write baseline, not the per-frame path.
       const prefix = preserved < chars.length ? chars.slice(0, preserved).join('') : full
@@ -226,7 +272,7 @@ export function useProgressiveDomText(
       let backlog = 0
       for (const node of pending) {
         const record = records.get(node)
-        if (record !== undefined) backlog += record.chars.length - record.shown
+        if (record !== undefined && record.chars !== null) backlog += record.chars.length - record.shown
       }
       const step = computeAdaptiveQueueStep(backlog, elapsed, debt, 1, debugRuntime.activeTuning())
       debt = step.debt
@@ -235,40 +281,46 @@ export function useProgressiveDomText(
       for (const node of [...pending]) {
         if (remaining <= 0) break
         const record = records.get(node)
-        if (record === undefined || !node.isConnected) {
+        if (record === undefined || record.chars === null || !node.isConnected) {
           pending.delete(node)
           records.delete(node)
           continue
         }
-        const amount = Math.min(remaining, record.chars.length - record.shown)
+        const chars = record.chars
+        const amount = Math.min(remaining, chars.length - record.shown)
         const shown = record.shown + amount
-        const appended = record.chars.slice(record.shown, shown).join('')
-        const next: TextRevealRecord = { ...record, shown, units: record.units + appended.length }
+        const appended = chars.slice(record.shown, shown).join('')
+        const next: TextRevealRecord = { chars, full: record.full, shown, units: record.units + appended.length }
         records.set(node, next)
         append(node, appended)
         remaining -= amount
-        if (shown >= next.chars.length) pending.delete(node)
+        if (shown >= chars.length) pending.delete(node)
       }
-      let targetChars = 0
-      let displayedChars = 0
-      let nextBacklog = 0
-      for (const [node, record] of records) {
-        if (!node.isConnected) {
-          records.delete(node)
-          pending.delete(node)
-          continue
+      // The diagnostics aggregation walks every record and is the only reader
+      // of these totals; skip it entirely unless the HUD is switched on.
+      if (debugRuntime.isEnabled()) {
+        let targetChars = 0
+        let displayedChars = 0
+        let nextBacklog = 0
+        for (const [node, record] of records) {
+          if (!node.isConnected) {
+            records.delete(node)
+            pending.delete(node)
+            continue
+          }
+          if (record.chars === null) continue
+          targetChars += record.chars.length
+          displayedChars += record.shown
+          if (pending.has(node)) nextBacklog += record.chars.length - record.shown
         }
-        targetChars += record.chars.length
-        displayedChars += record.shown
-        if (pending.has(node)) nextBacklog += record.chars.length - record.shown
+        debugRuntime.reportStream(streamId, {
+          backlog: nextBacklog,
+          speedCps: step.speedCps,
+          targetChars,
+          displayedChars,
+          active: pending.size > 0,
+        })
       }
-      debugRuntime.reportStream(streamId, {
-        backlog: nextBacklog,
-        speedCps: step.speedCps,
-        targetChars,
-        displayedChars,
-        active: pending.size > 0,
-      })
       if (pending.size === 0) announceSettled()
       else scheduleFrame()
     }
