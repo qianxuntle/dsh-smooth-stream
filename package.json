@@ -80,6 +80,7 @@
   },
   "scripts": {
     "benchmark": "node scripts/run-stream-benchmark.mjs",
+    "perf:long": "node scripts/measure-long-transcript.mjs",
     "build": "tsdown",
     "dev:watch": "tsdown --watch",
     "host:sync": "pnpm build && node scripts/check-lib-fresh.mjs && node scripts/check-external-exports.mjs",

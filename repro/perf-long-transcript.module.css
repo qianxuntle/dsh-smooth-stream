@@ -1,0 +1,160 @@
+/*
+ * Long-transcript performance harness styles.
+ *
+ * The DOM shape mirrors the REAL harness conversation port (verified: the host
+ * has no `[data-chat-transcript]` element):
+ *
+ *   .port[data-conversation-scroll]   fixed-height scrollport, overflow-y auto
+ *     .flow[data-chat-flow]           flex column, gap 16px, direct row children
+ *       .row[data-chat-anchor-key]    one history row per flow child
+ *       .statusRow[role="status"]     trailing turn-status row (direct child)
+ *     .composerSeat[data-composer-seat]
+ *
+ * The seat is `position: sticky; bottom: 0` INSIDE the port so the engine's
+ * `port.querySelector('[data-composer-seat]')` paint-limit probe finds it, the
+ * same way the host's sticky seat is found.
+ */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: #12151d;
+  color: #e2e8f0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-shrink: 0;
+  padding: 8px 16px;
+  background: #181b24;
+  border-bottom: 1px solid #272d3d;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.headerTitle {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f1f5f9;
+}
+
+.headerFacts {
+  display: flex;
+  gap: 18px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.factValue {
+  color: #38bdf8;
+}
+
+/*
+ * Fixed-height scrollport. 800px is the harness contract: tall enough that a
+ * realistic multi-paragraph row list overflows it, short enough that the
+ * viewport keeps a stable bottom floor to pin.
+ */
+.port {
+  position: relative;
+  height: 800px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-behavior: auto;
+}
+
+.flow {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.row {
+  min-width: 0;
+  font-size: 14px;
+  line-height: 24px;
+}
+
+.userRow {
+  align-self: flex-end;
+  max-width: 78%;
+  padding: 10px 16px;
+  border-radius: 12px 12px 2px 12px;
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.assistantRow {
+  align-self: flex-start;
+  width: 100%;
+  padding: 14px 18px;
+  border: 1px solid #2e384d;
+  border-radius: 12px 12px 12px 2px;
+  background: #1e2433;
+  color: #f1f5f9;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+
+.rowText {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.streamText {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13.5px;
+  line-height: 24px;
+  color: #e2e8f0;
+}
+
+.statusRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  padding: 6px 12px;
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.08);
+  color: #38bdf8;
+  font-size: 12px;
+}
+
+.statusDot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.composerSeat {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  gap: 10px;
+  padding: 10px 16px;
+  background: #181b24;
+  border-top: 1px solid #272d3d;
+}
+
+.composerInput {
+  flex: 1;
+  padding: 8px 14px;
+  border: 1px solid #2e384d;
+  border-radius: 8px;
+  background: #0f1117;
+  color: #cbd5e1;
+  font-size: 13px;
+  outline: none;
+}

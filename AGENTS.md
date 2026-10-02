@@ -14,6 +14,7 @@
 - `pnpm test` runs the full Vitest suite once under jsdom.
 - `pnpm exec vitest run tests/stream.client.spec.tsx` runs one test file.
 - `pnpm benchmark` records stream-engine performance; review result changes manually.
+- `pnpm perf:long [--rows 20,300] [--src-root <dir>]` measures frame deltas plus an engine rAF census on a long transcript, so a settle loop that never exits or a per-frame cost that scales with conversation length shows up as a number.
 - `pnpm build:repro` rebuilds the standalone reproduction bundle after changing `repro/main.tsx` or its styles.
 
 ## Coding Style & Naming Conventions
