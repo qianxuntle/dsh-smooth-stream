@@ -1,11 +1,11 @@
-/** Host half keeps the setting durable and serves it over the shared connection channel. */
+/** Host half keeps the setting durable and exposes it on a loopback-only RPC. */
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import type { ConnectionFetchRoute, ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
+import type { ConnectionRpcHandler, ConnectionRpcHandlerOptions } from '@deepseek-ai/dsh-client-connection'
 import * as DshSettings from '@deepseek-ai/dsh-settings'
 const { SettingsProvider } = DshSettings
 type SettingsNamespace = DshSettings.SettingsNamespace
@@ -29,10 +29,9 @@ class MemorySettings extends SettingsProvider {
 }
 
 interface RpcRegistration {
-  /** Absolute paths this plugin mounted below the shared channel. */
-  paths: string[]
-  /** Drive one endpoint through its mounted route, the way the browser does. */
+  channel: string
   handler: ConnectionRpcHandler
+  options: ConnectionRpcHandlerOptions
 }
 
 const tempProfiles = new Set<string>()
@@ -54,7 +53,7 @@ function profileBaseUrl(specifier: string, bundled = true): string {
   return `${pathToFileURL(directory).href}/`
 }
 
-async function mountHost(baseUrl: string): Promise<{
+async function mountHost(baseUrl: string, config?: Record<string, unknown>): Promise<{
   ctx: Context
   fiber: ReturnType<Context['plugin']>
   registration: RpcRegistration
@@ -62,36 +61,22 @@ async function mountHost(baseUrl: string): Promise<{
 }> {
   const ctx = new Context()
   ctx.baseUrl = baseUrl
-  const routes = new Map<string, ConnectionFetchRoute>()
+  let registration: RpcRegistration | undefined
   let removeCalls = 0
   ctx.provide('connection', {
-    fetch: {
-      register(route: ConnectionFetchRoute): () => Promise<void> {
-        routes.set(route.path, route)
-        return async () => {
-          removeCalls += 1
-          routes.delete(route.path)
-        }
+    rpc: {
+      handle(channel: string, handler: ConnectionRpcHandler, options: ConnectionRpcHandlerOptions): () => Promise<void> {
+        registration = { channel, handler, options }
+        return async () => { removeCalls += 1 }
       },
     },
   } as never)
   await ctx.plugin(MemorySettings).await()
-  const fiber = ctx.plugin({ apply, Config })
+  const fiber = config === undefined
+    ? ctx.plugin({ apply, Config })
+    : ctx.plugin({ apply, Config }, config as never)
   await fiber.await()
-  if (routes.size === 0) throw new Error('smooth-stream settings routes were not registered')
-  const registration: RpcRegistration = {
-    paths: [...routes.keys()],
-    handler: async (endpoint, payload, signal) => {
-      const path = `${STREAM_SETTINGS_RPC_CHANNEL}/${endpoint}`
-      const route = routes.get(path)
-      if (route === undefined) throw new Error(`no smooth-stream route mounted for ${path}`)
-      const response = await route.fetch({
-        json: async () => ({ type: 'client-request', rpcId: 'test', method: endpoint, payload }),
-        signal,
-      } as unknown as Request)
-      return (await response.json() as { result: ConnectionRpcResult<unknown> }).result
-    },
-  }
+  if (registration === undefined) throw new Error('smooth-stream RPC was not registered')
   return { ctx, fiber, registration, removed: () => removeCalls }
 }
 
@@ -113,6 +98,32 @@ describe('smooth-stream host settings', () => {
     expect(ctx.settings.get(toNs(STREAM_SETTINGS_NS))).toMatchObject({ logarithmicFade: false })
     await fiber.dispose()
   })
+  it('resolves the installed preset below the user layer', async () => {
+    const { ctx, fiber, registration } = await mountHost(
+      profileBaseUrl(`link:${process.cwd()}`),
+      { preset: 'balanced' },
+    )
+    const ns = toNs(STREAM_SETTINGS_NS)
+
+    // Nothing stored by the user: the overlay's preset is the resolved value,
+    // so the renderer follows cordis.patch.yml instead of the schema default.
+    expect(ctx.settings.get(ns)).toMatchObject({ preset: 'balanced' })
+    const initial = await registration.handler(STREAM_SETTINGS_RPC.read, {}, signal())
+    expect(initial).toMatchObject({ ok: true, value: { preset: 'balanced' } })
+
+    // An explicit pick in the settings card lands in the user layer and wins.
+    const updated = await registration.handler(STREAM_SETTINGS_RPC.write, {
+      enabled: true,
+      controlScroll: true,
+      thinkAutoExpand: true,
+      preset: 'realtime',
+    }, signal())
+    expect(updated).toMatchObject({ ok: true, value: { preset: 'realtime' } })
+    expect(ctx.settings.get(ns)).toMatchObject({ preset: 'realtime' })
+
+    await fiber.dispose()
+  })
+
   it('reads the running package version from its manifest', () => {
     const manifest = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { name: string; version: string }
     expect(STREAM_PACKAGE_NAME).toBe(manifest.name)
@@ -141,12 +152,11 @@ describe('smooth-stream host settings', () => {
     expect(ctx.settings.describe().map(row => row.ns)).not.toContain(ns)
   })
 
-  it('serves the durable setting over plugin endpoints on the shared channel', async () => {
+  it('serves the durable setting over a loopback-only plugin RPC', async () => {
     const { ctx, fiber, registration, removed } = await mountHost(profileBaseUrl(`link:${process.cwd()}`))
 
-    expect(registration.paths).toEqual(
-      Object.values(STREAM_SETTINGS_RPC).map(endpoint => `${STREAM_SETTINGS_RPC_CHANNEL}/${endpoint}`),
-    )
+    expect(registration.channel).toBe(STREAM_SETTINGS_RPC_CHANNEL)
+    expect(registration.options).toEqual({ authority: 'loopback' })
     const initial = await registration.handler(STREAM_SETTINGS_RPC.read, {}, signal())
     expect(initial).toEqual({
       ok: true,
@@ -156,6 +166,7 @@ describe('smooth-stream host settings', () => {
         writable: true,
         enabled: DEFAULT_STREAM_SETTINGS.enabled,
         controlScroll: DEFAULT_STREAM_SETTINGS.controlScroll,
+        preset: DEFAULT_STREAM_SETTINGS.preset,
         motionPreference: DEFAULT_STREAM_SETTINGS.motionPreference,
         thinkAutoExpand: DEFAULT_STREAM_SETTINGS.thinkAutoExpand,
         logarithmicFade: DEFAULT_STREAM_SETTINGS.logarithmicFade,
@@ -261,7 +272,7 @@ describe('smooth-stream host settings', () => {
     const blockedUpdate = await registration.handler(STREAM_SETTINGS_RPC.upgrade, {}, signal())
     expect(blockedUpdate).toMatchObject({ ok: false, error: { code: 'internal' } })
     await fiber.dispose()
-    expect(removed()).toBe(Object.values(STREAM_SETTINGS_RPC).length)
+    expect(removed()).toBe(1)
   })
 
   it('enables the upgrade action only for a confirmed npm profile dependency', async () => {

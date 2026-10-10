@@ -8,7 +8,7 @@
 // row attribute and the Think chrome keep working unchanged.
 
 import { type KeyboardEvent, type ReactNode } from 'react'
-import { IconChevronDown14 } from './harnessIcons.ts'
+import { IconChevronDown } from './harnessIcons.ts'
 import css from './TypewriterAssistantNodeView.module.css'
 
 /** Class-name join for optional overlay classes over the chrome defaults. */
@@ -74,11 +74,11 @@ export function AnimatedDisclosure({
       >
         <span className={cx(css.disclosureLeading, leadingClassName)}>
           {open
-            ? <IconChevronDown14 className={chevronClassName} />
+            ? <IconChevronDown className={chevronClassName} />
             : (
               <>
                 <span className={css.disclosureIconIdle}>{icon}</span>
-                <IconChevronDown14 className={cx(chevronClassName, css.disclosureChevronHover)} />
+                <IconChevronDown className={cx(chevronClassName, css.disclosureChevronHover)} />
               </>
             )}
         </span>

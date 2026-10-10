@@ -1,14 +1,18 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import type { ConnectionFetchRoute, ConnectionRpcHandler, ConnectionRpcResult } from '@deepseek-ai/dsh-client-connection'
-// Type-only: erased at runtime, so the host entry never link-fails on kernels
-// whose dsh-settings no longer ships the value-side helper (issue #17).
-import type { SettingsNamespace, SettingsScope } from '@deepseek-ai/dsh-settings'
+import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import Schema from '@deepseek-ai/schemastery'
 import { DEFAULT_STREAM_CONFIG, type StreamConfig } from './config.ts'
-import { injectStreamConfig, plainConfigValue } from './boot-config.ts'
+import { injectStreamConfig } from './boot-config.ts'
 import { STREAM_PACKAGE_NAME, STREAM_PACKAGE_VERSION } from './package-meta.ts'
 import { inspectProfileInstallation, updateNpmProfilePackage } from './profile-installation.ts'
+import { registerSettingsChannel } from './settings-channel.ts'
+import {
+  createStreamSettingsScope,
+  streamSettingsSchema,
+  streamSettingsFields,
+  resolveStreamSettings,
+} from './settings-bridge.ts'
 import {
   STREAM_SETTINGS_RPC,
   STREAM_SETTINGS_RPC_CHANNEL,
@@ -16,10 +20,8 @@ import {
   type StreamSettingsView,
 } from './settings-api.ts'
 import {
-  DEFAULT_STREAM_SETTINGS,
   STREAM_SETTINGS_NS,
   type StreamDebugTuning,
-  type StreamPreferences,
   type StreamSettings,
 } from './settings.ts'
 
@@ -27,38 +29,19 @@ import {
 export const name = 'dsh-smooth-stream'
 
 /**
- * Mark one Config field as a live setting the Host settings surface serves.
- *
- * `volatile()` is the builder for that flag, but it postdates the schemastery
- * this package pins (3.18.1 has no such method; the Harness ships 3.18.4) and
- * the copy that runs is whichever the profile resolves. The flag itself is
- * plain `meta`, so set it directly when the builder is missing: without it the
- * projection never serves the field and a user's choice stays invisible to the
- * browser no matter what the schema says.
- * @param schema - Field schema to mark.
- * @returns The same schema, marked live.
- */
-function volatile<T>(schema: T): T {
-  const builder = schema as unknown as {
-    volatile?: () => T
-    meta?: { volatile?: boolean }
-  }
-  if (typeof builder.volatile === 'function') return builder.volatile()
-  builder.meta ??= {}
-  builder.meta.volatile = true
-  return schema
-}
-
-/**
  * Plugin configuration accepted from the overlay's `config` section. Cordis
  * validates the value against this schema at load and fills omitted fields
  * from the shared defaults, so an invalid value fails the load loudly.
+ *
+ * User-owned preferences ride the same flat entry config: kernels through
+ * `0.1.6` mirror them into a registered namespace, while `0.1.7` and later
+ * project them from this entry into the profile-patch form. Declaring them
+ * flat — not nested — is what the projection seam accepts.
  */
-export interface Config extends StreamConfig, StreamPreferences {}
+export interface Config extends StreamConfig, Partial<Omit<StreamSettings, 'preset' | 'controlScroll'>> {}
 
 export const Config: Schema<Config> = Schema.object({
   mode: Schema.union(['typewriter', 'teleprompter'] as const).default(DEFAULT_STREAM_CONFIG.mode),
-  preset: Schema.union(['realtime', 'balanced', 'silky'] as const).default(DEFAULT_STREAM_CONFIG.preset),
   revealCharsPerSec: Schema.number()
     .min(5)
     .max(200)
@@ -71,49 +54,18 @@ export const Config: Schema<Config> = Schema.object({
     .min(1)
     .max(2000)
     .default(DEFAULT_STREAM_CONFIG.maxScrollSpeedPxPerSec),
-  // The live preferences. A volatile field is what puts a setting into the Host
-  // projection: the Plugins page renders it, a write persists into the active
-  // profile's Cordis patch and is fenced by revision, and the browser reads the
-  // accepted document through `configForms`. A composition-only field would be
-  // invisible to every one of those.
-  enabled: volatile(Schema.boolean().default(DEFAULT_STREAM_SETTINGS.enabled)),
-  controlScroll: volatile(Schema.boolean().default(DEFAULT_STREAM_SETTINGS.controlScroll)),
-  motionPreference: volatile(Schema.union([
-    Schema.const('auto'),
-    Schema.const('force-smooth'),
-    Schema.const('force-reduced'),
-  ] as const).default(DEFAULT_STREAM_SETTINGS.motionPreference)),
-  thinkAutoExpand: volatile(Schema.boolean().default(DEFAULT_STREAM_SETTINGS.thinkAutoExpand)),
-  logarithmicFade: volatile(Schema.boolean().default(DEFAULT_STREAM_SETTINGS.logarithmicFade)),
+  // User-owned fields for the projection seam, declared flat and volatile. The
+  // plugin's own bundle patch ships no value for them on purpose: an absent key
+  // is what keeps "the user never chose" apart from "the user chose".
+  ...streamSettingsFields,
 })
 
 /**
- * Schema of the user-owned settings section. The Host keeps it in the durable
- * settings provider while the browser edits it through the plugin RPC below.
+ * Schema of the user-owned settings section as registered with a legacy
+ * settings *registry*. Shared with {@link Config}'s flat fields so the two
+ * seams never drift.
  */
-export const StreamSettingsSchema: Schema<StreamSettings> = Schema.object({
-  enabled: Schema.boolean().default(DEFAULT_STREAM_SETTINGS.enabled),
-  controlScroll: Schema.boolean().default(DEFAULT_STREAM_SETTINGS.controlScroll),
-  motionPreference: Schema.union([
-    Schema.const('auto'),
-    Schema.const('force-smooth'),
-    Schema.const('force-reduced'),
-  ] as const).default(DEFAULT_STREAM_SETTINGS.motionPreference),
-  thinkAutoExpand: Schema.boolean().default(DEFAULT_STREAM_SETTINGS.thinkAutoExpand),
-  logarithmicFade: Schema.boolean().default(DEFAULT_STREAM_SETTINGS.logarithmicFade),
-  debugEnabled: Schema.boolean().default(DEFAULT_STREAM_SETTINGS.debugEnabled),
-  debugTuning: Schema.object({
-    revealScale: Schema.number().min(0.25).max(2).default(DEFAULT_STREAM_SETTINGS.debugTuning.revealScale),
-    queuePressure: Schema.number().min(0).max(2).default(DEFAULT_STREAM_SETTINGS.debugTuning.queuePressure),
-    maxRevealCps: Schema.number().min(120).max(1000).default(DEFAULT_STREAM_SETTINGS.debugTuning.maxRevealCps),
-    springStiffness: Schema.number().min(40).max(320).default(DEFAULT_STREAM_SETTINGS.debugTuning.springStiffness),
-    springDamping: Schema.number().min(8).max(80).default(DEFAULT_STREAM_SETTINGS.debugTuning.springDamping),
-    springMass: Schema.number().min(0.5).max(3).default(DEFAULT_STREAM_SETTINGS.debugTuning.springMass),
-    runwayPx: Schema.number().min(0).max(120).default(DEFAULT_STREAM_SETTINGS.debugTuning.runwayPx),
-    reserveResponseMs: Schema.number().min(60).max(600).default(DEFAULT_STREAM_SETTINGS.debugTuning.reserveResponseMs),
-    backpressureMinScale: Schema.number().min(0.25).max(1).default(DEFAULT_STREAM_SETTINGS.debugTuning.backpressureMinScale),
-  }),
-})
+export const StreamSettingsSchema: Schema<StreamSettings> = streamSettingsSchema
 
 /**
  * Host half: log the resolved configuration and bridge it to the browser
@@ -125,89 +77,48 @@ export const StreamSettingsSchema: Schema<StreamSettings> = Schema.object({
  */
 export function apply(ctx: Context, config: Config): void {
   console.log(
-    `[dsh-smooth-stream] plugin loaded! mode=${config.mode} preset=${config.preset} `
+    `[dsh-smooth-stream] plugin loaded! mode=${config.mode} preset=${resolveStreamSettings(config).preset} `
     + `seed=${config.revealCharsPerSec}cps scroll=${config.scrollSpeedPxPerSec}px/s `
     + `maxScroll=${config.maxScrollSpeedPxPerSec}px/s`,
   )
   ctx.inject(['webServer'], (httpCtx) => {
     httpCtx.effect(
-      // Live preference fields arrive as config references; the browser decodes
-      // values, so the payload is flattened before it is embedded. The running
-      // version rides along because the browser half cannot read the manifest.
-      () => httpCtx.webServer.tapIndex(html => injectStreamConfig(html, {
-        ...plainConfigValue(config),
-        version: STREAM_PACKAGE_VERSION,
-      })),
+      () => httpCtx.webServer.tapIndex(html => injectStreamConfig(html, { ...config, ...resolveStreamSettings(config) })),
       'dsh-smooth-stream: boot config bridge',
     )
   })
-  // Settings are a per-generation surface. DSH >= 0.1.5 projects each entry's
-  // `volatile()` Config into a served form the Plugins page edits and the
-  // browser reads through `configForms`; that generation has no registering
-  // settings service at all, so the legacy channel below is skipped there
-  // instead of failing inside the injection.
-  //
-  // A plugin that ships its own configuration page says so, so the Host does
-  // not also draw an automatic page for the same entry.
+  // The core settings RPC deliberately filters third-party namespaces. Keep
+  // the seam's own durable layer as the authority, but expose this one schema
+  // through the plugin's own loopback-only connection channel instead. The
+  // bridge adapts both seam generations: the `0.1.7` projection has no
+  // `register()`, and calling it there used to abort this whole apply.
   ctx.inject(['settings'], (settingsCtx) => {
-    const settings = settingsCtx.settings as {
-      register?: (...args: unknown[]) => SettingsScope<StreamSettings>
-      configure?: (presentation: { auto?: boolean }, owner: unknown) => () => void
-    }
-    if (typeof settings.configure === 'function') {
-      const configure = settings.configure.bind(settings)
-      settingsCtx.effect(
-        () => configure({ auto: false }, settingsCtx.fiber),
-        'dsh-smooth-stream: own configuration page',
-      )
-    }
-    if (typeof settings.register !== 'function') return
-    legacySettingsChannel(settingsCtx, settings.register.bind(settings))
-  })
-}
-
-/**
- * Mount the pre-0.1.5 settings surface: a durable namespace on the Host
- * settings service plus the plugin-owned endpoints the browser card reads and
- * writes through.
- * @param settingsCtx - Host context carrying `settings`.
- * @param register - The kernel's namespace registration.
- */
-function legacySettingsChannel(
-  settingsCtx: Context,
-  register: (...args: unknown[]) => SettingsScope<StreamSettings>,
-): void {
-  // 0.1.2 kernels dropped the `settingsNamespace()` helper — a validating
-  // identity on ≤ 0.1.1 — and take the raw string, so the rc-era brand is
-  // reproduced locally instead of statically importing a removed symbol.
-  // The namespace is a compile-time constant matching the kernel's
-  // /^[a-z][a-z0-9-]*$/ pattern.
-  const settingsNamespace = STREAM_SETTINGS_NS as SettingsNamespace
-  const scope = register(settingsNamespace, StreamSettingsSchema, { applies: 'live' })
-  settingsCtx.inject(['connection'], (connectionCtx) => {
+    const scope = createStreamSettingsScope(settingsCtx, config)
+    const mountChannel = (channelCtx: Context): void => {
       let upgrade: Promise<void> | undefined
 
       const view = (): StreamSettingsView => {
-        const installation = inspectProfileInstallation(connectionCtx.baseUrl, STREAM_PACKAGE_NAME)
-        const settings = scope.get()
+        const installation = inspectProfileInstallation(settingsCtx.baseUrl, STREAM_PACKAGE_NAME)
+        const resolved = scope.get()
         return {
           version: STREAM_PACKAGE_VERSION,
           installation: installation.kind,
-          writable: connectionCtx.settings.writable,
-          enabled: settings.enabled,
-          controlScroll: settings.controlScroll,
-          motionPreference: settings.motionPreference,
-          thinkAutoExpand: settings.thinkAutoExpand,
-          logarithmicFade: settings.logarithmicFade,
+          writable: scope.writable(),
+          enabled: resolved.enabled,
+          controlScroll: resolved.controlScroll,
+          preset: resolved.preset ?? config.preset,
+          motionPreference: resolved.motionPreference,
+          thinkAutoExpand: resolved.thinkAutoExpand,
+          logarithmicFade: resolved.logarithmicFade,
           canUpgrade: installation.kind === 'npm',
         }
       }
 
       const debugView = (): StreamDebugSettingsView => {
-        const settings = scope.get()
+        const resolved = scope.get()
         return {
-          debugEnabled: settings.debugEnabled,
-          tuning: { ...settings.debugTuning },
+          debugEnabled: resolved.debugEnabled,
+          tuning: { ...resolved.debugTuning },
         }
       }
 
@@ -251,7 +162,7 @@ function legacySettingsChannel(
               },
             }
           }
-          if (!connectionCtx.settings.writable) {
+          if (!scope.writable()) {
             return {
               ok: false,
               error: {
@@ -265,11 +176,27 @@ function legacySettingsChannel(
             const next = payload as {
               enabled: boolean
               controlScroll: boolean
+              preset?: unknown
               motionPreference?: unknown
               thinkAutoExpand: boolean
               logarithmicFade?: unknown
               debugEnabled?: unknown
               debugTuning?: unknown
+            }
+            if (
+              next.preset !== undefined
+              && next.preset !== 'realtime'
+              && next.preset !== 'balanced'
+              && next.preset !== 'silky'
+            ) {
+              return {
+                ok: false,
+                error: {
+                  code: 'settings-rejected',
+                  message: 'preset must be one of realtime | balanced | silky',
+                  details: { ns: STREAM_SETTINGS_NS },
+                },
+              }
             }
             if (
               next.motionPreference !== undefined
@@ -310,17 +237,21 @@ function legacySettingsChannel(
             await scope.update({
               enabled: next.enabled,
               controlScroll: next.controlScroll,
+              ...(next.preset === undefined ? {} : { preset: next.preset }),
               ...(next.motionPreference === undefined ? {} : { motionPreference: next.motionPreference }),
               thinkAutoExpand: next.thinkAutoExpand,
               ...(next.logarithmicFade === undefined ? {} : { logarithmicFade: next.logarithmicFade }),
               ...(hasDebug ? { debugEnabled: next.debugEnabled, debugTuning: next.debugTuning } : {}),
             })
-          } catch {
+          } catch (cause) {
+            // The seam's refusal text is the only signal a user can act on
+            // (read-only profile, unknown entry, stale revision), so it is
+            // carried through instead of a generic failure line.
             return {
               ok: false,
               error: {
                 code: 'settings-rejected',
-                message: 'smooth-stream settings update failed',
+                message: `smooth-stream settings update failed: ${cause instanceof Error ? cause.message : String(cause)}`,
                 details: { ns: STREAM_SETTINGS_NS },
               },
             }
@@ -350,7 +281,7 @@ function legacySettingsChannel(
               },
             }
           }
-          if (!connectionCtx.settings.writable) {
+          if (!scope.writable()) {
             return {
               ok: false,
               error: {
@@ -375,7 +306,7 @@ function legacySettingsChannel(
           return { ok: true, value: debugView() }
         }
         if (endpoint === STREAM_SETTINGS_RPC.upgrade) {
-          const installation = inspectProfileInstallation(connectionCtx.baseUrl, STREAM_PACKAGE_NAME)
+          const installation = inspectProfileInstallation(settingsCtx.baseUrl, STREAM_PACKAGE_NAME)
           if (installation.kind !== 'npm') {
             return { ok: false, error: { code: 'internal', message: 'smooth-stream is not an npm profile dependency', details: {} } }
           }
@@ -394,53 +325,12 @@ function legacySettingsChannel(
         }
         return { ok: false, error: { code: 'internal', message: `unknown smooth-stream endpoint ${JSON.stringify(endpoint)}`, details: {} } }
       }
-      /** One `/api` server envelope; request correlation stays inside Connection. */
-      const serverResponse = (rpcId: string, result: ConnectionRpcResult<unknown>) => ({
-        type: 'server-response' as const,
-        rpcId,
-        result,
-      })
-
-      const rejected = (rpcId: string, message: string): Response => Response.json(serverResponse(rpcId, {
-        ok: false,
-        error: { code: 'gateway/bad-request', message, details: {} },
-      }))
-
-      /** Serve one endpoint as an exact Fetch route below the shared channel. */
-      const rpcRoute = (endpoint: string): ConnectionFetchRoute => ({
-        path: `${STREAM_SETTINGS_RPC_CHANNEL}/${endpoint}`,
-        methods: ['POST'],
-        requestBody: 'buffered',
-        fetch: async (request) => {
-          let envelope: unknown
-          try {
-            envelope = await request.json()
-          } catch {
-            return rejected('invalid-request', 'smooth-stream request body is not JSON')
-          }
-          const message = envelope as { rpcId?: unknown; method?: unknown; payload?: unknown }
-          if (typeof message.rpcId !== 'string') {
-            return rejected('invalid-request', 'smooth-stream request carries no rpcId')
-          }
-          if (message.method !== endpoint) {
-            return rejected(
-              message.rpcId,
-              `method ${JSON.stringify(message.method)} does not match endpoint ${JSON.stringify(endpoint)}`,
-            )
-          }
-          return Response.json(serverResponse(
-            message.rpcId,
-            await handle(endpoint, message.payload, request.signal),
-          ))
-        },
-      })
-
-      connectionCtx.effect(() => {
-        const disposers = Object.values(STREAM_SETTINGS_RPC)
-          .map((endpoint) => connectionCtx.connection.fetch.register(rpcRoute(endpoint)))
-        return () => {
-          for (const dispose of disposers) void dispose()
-        }
-      }, 'dsh-smooth-stream: settings RPC')
+      registerSettingsChannel(channelCtx, STREAM_SETTINGS_RPC_CHANNEL, handle)
+    }
+    if (typeof (settingsCtx.settings as { register?: unknown }).register === 'function') {
+      settingsCtx.inject(['connection'], mountChannel)
+    } else {
+      settingsCtx.inject(['webServer'], mountChannel)
+    }
   })
 }

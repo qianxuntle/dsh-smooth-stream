@@ -9,29 +9,14 @@
  */
 
 import { useLayoutEffect, type RefObject } from 'react'
-import { computeAdaptiveQueueStep, countChars } from './useSmoothStreamContent.ts'
+import { computeAdaptiveQueueStep } from './useSmoothStreamContent.ts'
 import { debugRuntime } from './debugRuntime.ts'
+import { FrameCoordinator } from './FrameCoordinator.ts'
 
 interface TextRevealRecord {
-  /**
-   * The committed prefix as code points while this row is revealing; `null`
-   * once the row has settled. A settled row only needs to know what it already
-   * showed so a later re-activation does not replay it, and keeping one array
-   * element per code point per Text node alive for every row streamed in the
-   * session is what made a long conversation's mutations expensive.
-   */
-  chars: readonly string[] | null
+  chars: readonly string[]
   full: string
-  /** Revealed prefix length in code points (indexes into `chars`). */
   shown: number
-  /**
-   * Revealed prefix length in UTF-16 code units — exactly the current
-   * `node.data` length while our appends own the node. Lets the frame path
-   * append a small code-point slice and the self-write check compare against
-   * an O(1) slice VIEW of `full`, replacing the old per-frame rebuild of the
-   * entire displayed prefix from a code-point array.
-   */
-  units: number
 }
 
 /** Last presented text per root, retained across follow lifecycle flips. */
@@ -58,17 +43,6 @@ function commonPrefix(left: readonly string[], right: readonly string[]): number
   const limit = Math.min(left.length, right.length)
   let index = 0
   while (index < limit && left[index] === right[index]) index += 1
-  return index
-}
-
-/** Common code-point prefix of a settled record's text and new renderer text. */
-function commonPrefixWithString(left: string, right: readonly string[]): number {
-  const limit = right.length
-  let index = 0
-  for (const char of left) {
-    if (index >= limit || right[index] !== char) break
-    index += 1
-  }
   return index
 }
 
@@ -111,12 +85,11 @@ export function useProgressiveDomText(
 
     const settle = (text: Text): void => {
       if (!revealable(text, root)) return
-      // Lightweight on purpose: a settled row keeps no code-point array and no
-      // observer, only the text it already showed.
-      records.set(text, { chars: null, full: text.data, shown: countChars(text.data), units: text.data.length })
+      const chars = [...text.data]
+      records.set(text, { chars, full: text.data, shown: chars.length })
     }
 
-    const snapshotSettled = (): void => {
+    const snapshotVisible = (): void => {
       const current = new Set<Text>()
       forEachText(root, (text) => {
         if (!revealable(text, root)) return
@@ -128,48 +101,32 @@ export function useProgressiveDomText(
       }
     }
 
-    /**
-     * Keep the settled baseline in step with the DOM, one mutation at a time.
-     * The walk this replaces re-read every Text of the row (allocating a
-     * code-point array for each) on EVERY mutation of a settled row — the
-     * per-row cost that accumulated for every reply a session had streamed.
-     * Handling only the mutated nodes keeps the same contract: text that
-     * became readable while follow was off must never be blanked and replayed.
-     */
-    const trackSettled = (mutations: MutationRecord[]): void => {
-      for (const mutation of mutations) {
-        if (mutation.type === 'characterData') {
-          const text = mutation.target as Text
-          if (revealable(text, root)) settle(text)
-          continue
-        }
-        for (const added of mutation.addedNodes) {
-          forEachText(added, (text) => { if (revealable(text, root)) settle(text) })
-        }
-        for (const removed of mutation.removedNodes) {
-          forEachText(removed, (text) => { records.delete(text) })
-        }
+    if (!enabled) {
+      snapshotVisible()
+      const observer = typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(snapshotVisible)
+      observer?.observe(root, { childList: true, characterData: true, subtree: true })
+      return () => {
+        observer?.disconnect()
       }
     }
 
-    if (!enabled) {
-      // Settled rows own no reveal loop and no per-frame work; they only keep
-      // this baseline current so a later activation does not replay what the
-      // reader has already seen.
-      snapshotSettled()
-      if (typeof MutationObserver === 'undefined') return
-      const observer = new MutationObserver(trackSettled)
-      observer.observe(root, { childList: true, characterData: true, subtree: true })
-      return () => { observer.disconnect() }
-    }
-
     const pending = new Set<Text>()
-    let rafId = 0
+    const internalWrites = new WeakMap<Text, string>()
+    let frameTaskId: string | null = null
     let lastFrame: number | null = null
     let debt = 0
     let stopped = false
     let announcedSettled = false
     const streamId = `dom-${Math.random().toString(36).slice(2)}`
+
+    const coordinator = FrameCoordinator.forDocument()
+    const stopFrameTask = (): void => {
+      if (frameTaskId === null) return
+      coordinator.unregisterTask(frameTaskId)
+      frameTaskId = null
+    }
 
     const announceSettled = (): void => {
       lastFrame = null
@@ -183,43 +140,17 @@ export function useProgressiveDomText(
 
     const write = (node: Text, value: string): void => {
       if (node.data === value) return
+      internalWrites.set(node, value)
       node.data = value
     }
-
-    /**
-     * Grow the masked prefix by one code-point slice. `appendData` costs
-     * O(appended) on the JS side and lets the layout engine append the
-     * fragment instead of tearing down the whole text node's layout the way
-     * an absolute `node.data = prefix` reassignment does — the reveal frames
-     * of a long code block no longer copy and re-layout it start-to-cursor.
-     */
-    const append = (node: Text, appended: string): void => {
-      if (appended === '') return
-      node.appendData(appended)
-    }
-
-    /**
-     * True when `node`'s data is exactly the prefix the record committed:
-     * either our own latest append, or a renderer re-write that happens to
-     * re-deliver the same prefix (records stay authoritative in both cases).
-     * Compared against an O(1) slice view, so no per-frame prefix rebuild.
-     */
-    const holdsOwnPrefix = (node: Text, record: TextRevealRecord): boolean =>
-      node.data === record.full.slice(0, record.units)
 
     const enqueue = (node: Text, full: string, preserve: TextRevealRecord | undefined): void => {
       if (!revealable(node, root)) return
       const chars = [...full]
       const preserved = preserve === undefined
         ? 0
-        : preserve.chars === null
-          // Settled baseline: the record only kept the text it already showed.
-          ? Math.min(preserve.shown, commonPrefixWithString(preserve.full, chars))
-          : Math.min(preserve.shown, commonPrefix(preserve.chars, chars))
-      // Prefix materialization is O(preserved) here — a rare renderer
-      // re-write baseline, not the per-frame path.
-      const prefix = preserved < chars.length ? chars.slice(0, preserved).join('') : full
-      const record: TextRevealRecord = { chars, full, shown: preserved, units: prefix.length }
+        : Math.min(preserve.shown, commonPrefix(preserve.chars, chars))
+      const record = { chars, full, shown: preserved }
       records.set(node, record)
       if (preserved < chars.length) {
         pending.add(node)
@@ -227,7 +158,7 @@ export function useProgressiveDomText(
       } else {
         pending.delete(node)
       }
-      write(node, prefix)
+      write(node, chars.slice(0, preserved).join(''))
     }
 
     const visit = (from: Node, reveal: boolean): void => {
@@ -250,29 +181,32 @@ export function useProgressiveDomText(
     }
 
     const scheduleFrame = (): void => {
-      if (stopped || pending.size === 0 || rafId !== 0) return
-      rafId = requestAnimationFrame(frame)
+      if (stopped || pending.size === 0 || frameTaskId !== null) return
+      // Ride the shared document clock instead of a private rAF chain, so
+      // tool-output reveal cannot race the assistant reveal or the follower.
+      frameTaskId = coordinator.registerTask({
+        onSimulate: (_dtMs, now) => frame(now),
+      })
     }
 
-    const frame = (now: number): void => {
-      rafId = 0
-      if (stopped) return
+    const frame = (now: number): boolean => {
+      if (stopped) return false
       if (pending.size === 0) {
         announceSettled()
-        return
+        stopFrameTask()
+        return false
       }
       announcedSettled = false
       if (lastFrame === null) {
         lastFrame = now
-        scheduleFrame()
-        return
+        return true
       }
       const elapsed = Math.max(0, now - lastFrame)
       lastFrame = now
       let backlog = 0
       for (const node of pending) {
         const record = records.get(node)
-        if (record !== undefined && record.chars !== null) backlog += record.chars.length - record.shown
+        if (record !== undefined) backlog += record.chars.length - record.shown
       }
       const step = computeAdaptiveQueueStep(backlog, elapsed, debt, 1, debugRuntime.activeTuning())
       debt = step.debt
@@ -281,48 +215,49 @@ export function useProgressiveDomText(
       for (const node of [...pending]) {
         if (remaining <= 0) break
         const record = records.get(node)
-        if (record === undefined || record.chars === null || !node.isConnected) {
+        if (record === undefined || !node.isConnected) {
           pending.delete(node)
           records.delete(node)
           continue
         }
-        const chars = record.chars
-        const amount = Math.min(remaining, chars.length - record.shown)
+        const amount = Math.min(remaining, record.chars.length - record.shown)
         const shown = record.shown + amount
-        const appended = chars.slice(record.shown, shown).join('')
-        const next: TextRevealRecord = { chars, full: record.full, shown, units: record.units + appended.length }
+        const next = { ...record, shown }
         records.set(node, next)
-        append(node, appended)
+        write(node, next.chars.slice(0, shown).join(''))
         remaining -= amount
-        if (shown >= chars.length) pending.delete(node)
+        if (shown >= next.chars.length) pending.delete(node)
       }
-      // The diagnostics aggregation walks every record and is the only reader
-      // of these totals; skip it entirely unless the HUD is switched on.
-      if (debugRuntime.isEnabled()) {
-        let targetChars = 0
-        let displayedChars = 0
-        let nextBacklog = 0
-        for (const [node, record] of records) {
-          if (!node.isConnected) {
-            records.delete(node)
-            pending.delete(node)
-            continue
-          }
-          if (record.chars === null) continue
-          targetChars += record.chars.length
-          displayedChars += record.shown
-          if (pending.has(node)) nextBacklog += record.chars.length - record.shown
+      let targetChars = 0
+      let displayedChars = 0
+      let nextBacklog = 0
+      for (const [node, record] of records) {
+        if (!node.isConnected) {
+          records.delete(node)
+          pending.delete(node)
+          continue
         }
-        debugRuntime.reportStream(streamId, {
-          backlog: nextBacklog,
-          speedCps: step.speedCps,
-          targetChars,
-          displayedChars,
-          active: pending.size > 0,
-        })
+        targetChars += record.chars.length
+        displayedChars += record.shown
+        if (pending.has(node)) nextBacklog += record.chars.length - record.shown
       }
-      if (pending.size === 0) announceSettled()
-      else scheduleFrame()
+      debugRuntime.reportStream(streamId, {
+        backlog: nextBacklog,
+        speedCps: step.speedCps,
+        targetChars,
+        displayedChars,
+        active: pending.size > 0,
+        // This path reveals a node at a time and never observes the model
+        // stream's own end, so it cannot claim a terminal drain. Reporting
+        // `false` keeps the follower's terminal phase driven by the smoother
+        // that actually owns the completion signal.
+        producerComplete: false,
+      })
+      if (pending.size === 0) {
+        stopFrameTask()
+        announceSettled()
+      }
+      return pending.size > 0
     }
 
     visit(root, revealInitial)
@@ -333,12 +268,12 @@ export function useProgressiveDomText(
           for (const mutation of mutations) {
             if (mutation.type === 'characterData') {
               const node = mutation.target as Text
-              const record = records.get(node)
-              // Our own append (or a re-delivery of the exact committed
-              // prefix) keeps the record authoritative; anything else is a
-              // renderer re-write and re-baselines it.
-              if (record !== undefined && holdsOwnPrefix(node, record)) continue
-              enqueue(node, node.data, record)
+              const expected = internalWrites.get(node)
+              if (expected === node.data) {
+                internalWrites.delete(node)
+                continue
+              }
+              enqueue(node, node.data, records.get(node))
               continue
             }
             for (const removed of mutation.removedNodes) forget(removed)
@@ -353,10 +288,10 @@ export function useProgressiveDomText(
 
     return () => {
       stopped = true
-      cancelAnimationFrame(rafId)
+      stopFrameTask()
       observer?.disconnect()
       for (const [node, record] of records) {
-        const controlled = record.full.slice(0, record.units)
+        const controlled = record.chars.slice(0, record.shown).join('')
         // React may have committed a terminal replacement in the same mutation
         // phase that disables this hook. Never overwrite that newer renderer
         // value with the previous controlled source during layout cleanup.

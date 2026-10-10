@@ -103,13 +103,6 @@
   border-top: 1px solid var(--dsw-alias-border-l2);
 }
 
-/* The plugin's own page on the Plugins page: the card body's controls without
-   the card's inset, collapsed header, or section border. */
-.page {
-  display: flex;
-  flex-direction: column;
-}
-
 .readOnly {
   margin: 12px 0 0;
   font-size: 12px;
@@ -299,4 +292,20 @@
 .update:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: 1px;
+}
+
+/* The page face (sidebar Plugins page, view: 'page'): the page host draws its
+   own card, title, icon and breadcrumb around this body, so the card chrome and
+   the body's card-specific inset are dropped rather than nested inside it. */
+.page,
+.page:hover {
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+}
+
+.pageBody {
+  margin: 0;
+  padding-bottom: 0;
+  border-top: 0;
 }

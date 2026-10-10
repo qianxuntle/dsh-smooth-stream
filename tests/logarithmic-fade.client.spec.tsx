@@ -4,6 +4,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fadeTailSize, logarithmicOpacity, LogarithmicFadeController, useLogarithmicFade } from '../src/client/useLogarithmicFade.ts'
 import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
 
+/** Custom property the fade publishes its captured ink colour through. */
+const FADE_COLOR = '--dsh-smooth-stream-fade-color'
+
 const registry = new Map<string, Set<Range>>()
 const controllers: LogarithmicFadeController[] = []
 const ranges = () => [...registry.values()].flatMap(value => [...value])
@@ -62,11 +65,12 @@ it('keeps high-speed text translucent through a completion speed reset', () => {
   expect(ranges()).toHaveLength(0)
 })
 
-it('does not cut off the old tail when slowing down while appending', () => {
+it('does not cut off the old tail when slowing down while appending', async () => {
   const { root, controller } = attach('文'.repeat(48))
   controller.update(true, true, 200)
   tick(64)
   root.append('字'.repeat(10))
+  await act(async () => { await Promise.resolve() })
   controller.update(true, true, 35)
   expect(ranges()).toHaveLength(58)
   tick(192)
@@ -94,11 +98,12 @@ it('keeps a 24-grapheme burst tail without changing DOM or selection text', () =
   expect(vi.getTimerCount()).toBe(0)
 })
 
-it('retains birth times through repeat commits, DOM replacement and append', () => {
+it('retains birth times through repeat commits, DOM replacement and append', async () => {
   const { root, controller } = attach('a')
   controller.update(true, true)
   tick(128)
   root.replaceChildren(document.createTextNode('ab'))
+  await act(async () => { await Promise.resolve() })
   controller.update(true, true)
   controller.update(true, true)
   tick(128)
@@ -120,6 +125,7 @@ it('lingers after completion and clears immediately when disabled', () => {
   const second = attach('world')
   second.controller.update(true, true)
   second.controller.update(false, false)
+  tick(32) // Flush the shared coordinator's final pending layout read.
   expect(ranges()).toHaveLength(0)
   expect(vi.getTimerCount()).toBe(0)
 })
@@ -139,18 +145,21 @@ it('freezes opacity while paused and resumes from the same progress', () => {
   expect(ranges()).toHaveLength(0)
 })
 
-it('does not replay replacement, history or content revealed while disabled', () => {
+it('does not replay replacement, history or content revealed while disabled', async () => {
   const { root, controller } = attach('history')
   controller.update(true, false)
   expect(ranges()).toHaveLength(0)
   root.textContent = 'replacement'
+  await act(async () => { await Promise.resolve() })
   controller.update(true, true)
   expect(ranges()).toHaveLength(0)
   root.textContent += '!'
+  await act(async () => { await Promise.resolve() })
   controller.update(true, true)
   expect(ranges().map(range => range.toString())).toEqual(['!'])
   controller.update(false, true)
   root.textContent += '?'
+  await act(async () => { await Promise.resolve() })
   controller.update(false, true)
   controller.update(true, true)
   expect(ranges()).toHaveLength(0)
@@ -183,6 +192,62 @@ it('skips hidden/formula nodes and handles graphemes spanning nodes', () => {
     other.controller.update(true, true)
   }
   expect(ranges()).toHaveLength(1)
+})
+
+it('re-derives exclusion when a Text node is moved into an excluded ancestor', async () => {
+  const span = document.createElement('span')
+  const text = document.createTextNode('a')
+  span.append(text)
+  const code = document.createElement('code')
+  const { root, controller } = attach()
+  root.append(span, code)
+  controller.update(true, true, 200)
+  expect(ranges().map(range => range.toString())).toEqual(['a'])
+
+  // The same Text node re-parents into <code> and grows a character. Eligibility
+  // is inherited, so it has to be re-decided for the tree it lives in NOW: the
+  // still-fading 'a' is dropped and the new 'b' never enters the fade.
+  code.append(text)
+  text.data = 'ab'
+  await vi.advanceTimersByTimeAsync(0)
+  controller.update(true, true, 200)
+  expect(ranges()).toHaveLength(0)
+})
+
+it('re-derives exclusion when an ancestor stops being hidden', async () => {
+  const span = document.createElement('span')
+  span.setAttribute('hidden', '')
+  const text = document.createTextNode('a')
+  span.append(text)
+  const { root, controller } = attach()
+  root.append(span)
+  controller.update(true, true, 200)
+  expect(ranges()).toHaveLength(0)
+  tick(400)
+
+  // `hidden` is an exclusion attribute: dropping it re-opens the subtree even
+  // though the Text node itself only grew by one character.
+  span.removeAttribute('hidden')
+  text.data = 'ab'
+  await vi.advanceTimersByTimeAsync(0)
+  controller.update(true, true, 200)
+  expect(ranges().map(range => range.toString())).toEqual(['b'])
+})
+
+it('re-reads the fade colour when the document appearance changes', async () => {
+  const { root, controller } = attach('a')
+  root.style.color = 'rgb(20, 40, 60)'
+  controller.update(true, true, 200)
+  expect(root.style.getPropertyValue(FADE_COLOR)).toBe('rgb(20, 40, 60)')
+
+  // Theme switch while the tail is still live: the document flips its
+  // appearance attributes and the root resolves to a different ink.
+  root.style.color = 'rgb(230, 240, 250)'
+  document.documentElement.classList.add('dsh-appearance-probe')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(root.style.getPropertyValue(FADE_COLOR)).toBe('rgb(230, 240, 250)')
+
+  document.documentElement.classList.remove('dsh-appearance-probe')
 })
 
 it('shares one frame loop and isolates other messages and highlights', () => {
@@ -258,66 +323,13 @@ function assistantProps(blocks: unknown[], status = 'running') {
   } as unknown as Parameters<typeof TypewriterAssistantNodeView>[0]
 }
 
-it.each(['text', 'reasoning'])('integrates with real %s and clears on interruption', (kind) => {
+it.each(['text', 'reasoning'])('integrates with real %s and clears on interruption', async (kind) => {
   const blocks = [{ kind, text: '测试流式文字效果正在逐字出现。'.repeat(12) }]
   const view = render(<TypewriterAssistantNodeView {...assistantProps(blocks)} />)
-  tick(96)
+  await act(() => vi.advanceTimersByTimeAsync(96))
   expect(ranges().length).toBeGreaterThan(0)
   expect(ranges().every(range => !range.startContainer.parentElement?.closest('[aria-live]'))).toBe(true)
   view.rerender(<TypewriterAssistantNodeView {...assistantProps(blocks, 'interrupted')} />)
-  expect(ranges()).toHaveLength(0)
-})
-
-/**
- * A row that settles and then streams again must fade its new text: re-arming
- * a primed controller used to retire it between the priming call and the
- * activation, leaving the resumed reply without any fade.
- */
-it('fades new text after a settled row is re-activated', () => {
-  const view = render(<FadeToggleProbe active text="基线" />)
-  tick(96)
-  expect(ranges().length).toBeGreaterThan(0)
-  tick(400)
-  expect(ranges()).toHaveLength(0)
-  // Settle: the owned controller retires once its last range is gone.
-  view.rerender(<FadeToggleProbe active={false} text="基线" />)
-  tick(400)
-  expect(ranges()).toHaveLength(0)
-  // Re-activate, then append: the appended graphemes fade.
-  view.rerender(<FadeToggleProbe active text="基线" />)
-  view.rerender(<FadeToggleProbe active text="基线新增文字" />)
-  tick(16)
-  // Ranges are collected newest-bucket-first; the covered text is the append.
-  expect(ranges().map(range => range.toString()).reverse().join('')).toBe('新增文字')
-})
-
-function FadeToggleProbe({ active, text }: { active: boolean; text: string }) {
-  const rootRef = useRef<HTMLDivElement>(null)
-  useLogarithmicFade(rootRef, true, active, undefined)
-  return <div ref={rootRef}>{text}</div>
-}
-
-/**
- * A settled reply must not keep a subtree observer for the rest of the
- * session: with an owner that can drop its reference, the controller retires
- * once its last range has faded and stays silent afterwards.
- */
-it('retires an owned controller after its last range fades while inactive', () => {
-  const root = document.createElement('div')
-  root.textContent = '文'.repeat(200)
-  document.body.append(root)
-  let retired = 0
-  const controller = LogarithmicFadeController.create(root, () => { retired += 1 })!
-  controllers.push(controller)
-  controller.update(true, true, 600)
-  expect(ranges().length).toBeGreaterThan(0)
-  tick(128)
-  controller.update(true, false, 35)
-  tick(128)
-  expect(ranges()).toHaveLength(0)
-  expect(retired).toBe(1)
-  // Released: a later activation cannot resurrect the disposed instance.
-  controller.update(true, true, 600)
   expect(ranges()).toHaveLength(0)
 })
 

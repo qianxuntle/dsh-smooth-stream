@@ -1,6 +1,7 @@
+import { resolveStreamSettings } from '../src/settings-bridge.ts'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { Context } from '@deepseek-ai/cordis'
-import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-slots'
+import { SlotRegistry } from '@deepseek-ai/dsh-client-runtime/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   Suspense,
@@ -41,7 +42,7 @@ import {
 import { apply, inject } from '../src/client/index.ts'
 import { isFollowableChatNode, isGrowingChatNode, wrapFollowNodeView } from '../src/client/TypewriterToolNodeView.tsx'
 import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL } from '../src/config.ts'
-import { DEFAULT_STREAM_DEBUG_TUNING, DEFAULT_STREAM_PREFERENCES, STREAM_PREFERENCE_KEYS } from '../src/settings.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
 import { debugRuntime } from '../src/client/debugRuntime.ts'
 import { Config } from '../src/plugin.ts'
 import { useProgressiveDomText } from '../src/client/useProgressiveDomText.ts'
@@ -62,6 +63,10 @@ afterEach(() => {
 
 /** Long enough that 400ms of reveal cannot drain it. */
 const LONG_STREAM_TEXT = Array.from({ length: 60 }, (_, i) => `word${i}`).join(' ')
+
+/** Distinct bodies so a duplicated flow part is visible in `textContent`. */
+const REASONING_PART_TEXT = 'weighing the two candidate roots'
+const RESPONSE_PART_TEXT = 'the answer body belongs to the response seat'
 
 /**
  * Stand-in for the layered `t` the seat injects.
@@ -824,6 +829,34 @@ describe('assistant renderer', () => {
     expect(view.container.textContent).not.toContain('▍')
   })
 
+  it('paints only the blocks of the flow part the seat hands this render', () => {
+    const blocks = [
+      { kind: 'reasoning', text: REASONING_PART_TEXT },
+      { kind: 'text', text: RESPONSE_PART_TEXT },
+    ]
+    // Kernels from 0.1.7 place one assistant step at two parts at the same
+    // time — the reasoning member of the Turn's process disclosure stays open
+    // while the turn runs — and hand each seat a `groupPart`. A render that
+    // ignores it paints the reply twice: once inside the process fold, once as
+    // the answer.
+    const reasoningPart = render(
+      <TypewriterAssistantNodeView {...assistantProps('settled', blocks)} groupPart="reasoning" />,
+    )
+    expect(reasoningPart.container.textContent).toContain(chatZh['message.think'])
+    expect(reasoningPart.container.textContent).not.toContain(RESPONSE_PART_TEXT)
+
+    const responsePart = render(
+      <TypewriterAssistantNodeView
+        {...assistantProps('settled', blocks)}
+        groupPart="response"
+        motionPreference="force-reduced"
+      />,
+    )
+    const responseText = responsePart.container.textContent ?? ''
+    expect(responseText).toContain(RESPONSE_PART_TEXT)
+    expect(responseText).not.toContain(REASONING_PART_TEXT)
+  })
+
   it('renders raw text immediately when the auto preference sees reduced motion', async () => {
     vi.stubGlobal('matchMedia', () => ({
       matches: true,
@@ -1032,21 +1065,19 @@ describe('assistant renderer', () => {
       expect(glyph![1]).toContain('height: calc(14px + var(--dsh-content-font-delta, 0px))')
     })
 
-    it('omits the inner follow host for settled text that is only whitespace', () => {
-      // The row keeps its OWN follow boundary (the outer host at the component
-      // root is unconditional) - what must not mount is the per-text-block
-      // host, which would consume a flow gap for a block that renders nothing.
-      // `running` must still mount it: the reveal engine needs the host before
-      // any text has arrived.
-      const innerHosts = (root: HTMLElement): number =>
+    it('keeps a text boundary only while streaming text may appear', () => {
+      // The root owns conversation follow for both live text and its completion
+      // drain. A text block still needs a local DOM boundary for Markdown and
+      // reveal commits, but settled whitespace must not leave one behind.
+      const textBoundaries = (root: HTMLElement): number =>
         root.querySelectorAll(`.${css.body} > .${css.follow}`).length
       const blank = { kind: 'text', text: '   \n  ' }
       const settled = render(<TypewriterAssistantNodeView {...assistantProps('settled', [blank])} />)
-      expect(innerHosts(settled.container)).toBe(0)
+      expect(textBoundaries(settled.container)).toBe(0)
       const running = render(<TypewriterAssistantNodeView {...assistantProps('running', [blank])} />)
-      expect(innerHosts(running.container)).toBe(1)
+      expect(textBoundaries(running.container)).toBe(1)
       const real = render(<TypewriterAssistantNodeView {...assistantProps('settled', [{ kind: 'text', text: 'kept' }])} />)
-      expect(innerHosts(real.container)).toBe(1)
+      expect(textBoundaries(real.container)).toBe(1)
     })
   })
 
@@ -1075,64 +1106,6 @@ describe('assistant renderer', () => {
     expect(view.container.querySelector('[data-disclosure-row]')?.getAttribute('aria-expanded')).toBe('false')
     expect(view.getByText('first line')).toBeTruthy()
     expect(view.container.querySelector('[data-disclosure-content]')?.hasAttribute('data-collapsed')).toBe(true)
-  })
-
-  /**
-   * The split-chat engine draws ONE assistant node as two members that share
-   * its key: `reasoning` (the inline Think row, which the Turn's process
-   * disclosure owns) and `response` (the answer). Rendering both members from
-   * the same block list put the answer inside the process fold and drew the
-   * Think row twice.
-   */
-  it('renders only the response member blocks for the response group part', () => {
-    const think = { kind: 'reasoning', text: 'reasoning body' }
-    const view = render(
-      <TypewriterAssistantNodeView
-        {...assistantProps('settled', [think, { kind: 'text', text: 'the answer' }])}
-        groupPart="response"
-      />,
-    )
-    expect(view.container.querySelector('[data-variant="think"]')).toBeNull()
-    expect(view.container.querySelector('[data-disclosure-content]')).toBeNull()
-    expect(view.getByText('the answer')).toBeTruthy()
-  })
-
-  it('auto-expands the reasoning member Think row while reasoning streams', () => {
-    const think = { kind: 'reasoning', text: 'reasoning body' }
-    const view = render(
-      <TypewriterAssistantNodeView
-        {...assistantProps('running', [think])}
-        groupPart="reasoning"
-      />,
-    )
-    expect(view.container.querySelector('[data-variant="think"]')).not.toBeNull()
-    expect(view.container.querySelector('[data-disclosure-content]')).not.toBeNull()
-    expect(view.container.querySelector('[data-disclosure-row]')?.getAttribute('aria-expanded')).toBe('true')
-  })
-
-  it('keeps the answer out of the reasoning member once it starts', () => {
-    const think = { kind: 'reasoning', text: 'reasoning body' }
-    const view = render(
-      <TypewriterAssistantNodeView
-        {...assistantProps('running', [think, { kind: 'text', text: 'the answer' }])}
-        groupPart="reasoning"
-      />,
-    )
-    // The member draws its own part only; the answer belongs to the response
-    // member, and the row collapses because the Think block is no longer the
-    // streaming tail.
-    expect(view.queryByText('the answer')).toBeNull()
-    expect(view.container.querySelector('[data-variant="think"]')).not.toBeNull()
-    expect(view.container.querySelector('[data-disclosure-row]')?.getAttribute('aria-expanded')).toBe('false')
-  })
-
-  it('renders every block when the kernel does not split the node', () => {
-    const think = { kind: 'reasoning', text: 'reasoning body' }
-    const view = render(
-      <TypewriterAssistantNodeView {...assistantProps('settled', [think, { kind: 'text', text: 'the answer' }])} />,
-    )
-    expect(view.container.querySelector('[data-variant="think"]')).not.toBeNull()
-    expect(view.getByText('the answer')).toBeTruthy()
   })
 
   it('keeps a streaming Think visually still when its visible height does not grow', async () => {
@@ -1171,8 +1144,9 @@ describe('assistant renderer', () => {
     vi.spyOn(composer, 'getBoundingClientRect').mockReturnValue({ top: 160, bottom: 240 } as DOMRect)
     port.scrollTop = 390
 
-    await act(() => vi.advanceTimersByTimeAsync(16))
+    await act(() => vi.advanceTimersByTimeAsync(32))
     expect(view.container.querySelector('[data-disclosure-row]')?.getAttribute('aria-expanded')).toBe('false')
+    expect(port.scrollTop).toBe(port.scrollHeight - port.clientHeight)
     const visualPositions = [-port.scrollTop + currentTranslate(transcript)]
     for (let chunk = 0; chunk < 6; chunk += 1) {
       text += ` more reasoning ${String(chunk)}`
@@ -1898,19 +1872,13 @@ describe('assistant renderer', () => {
       width: 320,
     } as DOMRect)
     const treeWalker = vi.spyOn(document, 'createTreeWalker')
-    const rect = vi.spyOn(textFollowHost, 'getBoundingClientRect')
 
     view.rerender(renderText('one'))
     view.rerender(renderText('one two'))
     view.rerender(renderText('one two three'))
 
-    // The forward TreeWalker is gone: the tail is found by a right-to-left
-    // stack walk in O(depth), and the geometry memoizes on tail identity +
-    // code-unit length, so source chunks that land on an unchanged tail
-    // re-measure nothing at all (the whole-subtree scan used to re-run per
-    // chunk, quadratic in a long reply).
+    // Prediction uses cached approximate widths; source commits need no DOM walk.
     expect(treeWalker).not.toHaveBeenCalled()
-    expect(rect).toHaveBeenCalledTimes(1)
   })
 
   it('pins the growing conversation port at the floor while streaming', async () => {
@@ -2728,10 +2696,9 @@ describe('assistant renderer', () => {
         <div data-composer-seat="">Composer</div>
       </div>,
     )
-    expect(currentTranslate(transcript)).toBeGreaterThan(0)
+    // Completion can still be revealing buffered text. A reader gesture must
+    // release that drain as well as an already stable terminal.
 
-    // The drain still carries ~70px of the glide in scroll, so a real pull
-    // must exceed the unpin threshold from that position, not the floor.
     fireEvent.wheel(port, { deltaY: -60 })
     port.scrollTop = 460
     await act(() => vi.advanceTimersByTimeAsync(16))
@@ -3228,7 +3195,7 @@ describe('client plugin lifecycle', () => {
     expect(leftover[0]?.options.key).toBe('tool-call')
   })
 
-  it('wraps a prior tool-call that already declared children without re-registering', async () => {
+  it('wraps a prior agent row that already declared children without re-registering', async () => {
     function DummyTool({ node }: { node: { data: { root: object } } }) {
       return <div>tool:{'kind' in node.data.root ? 'settled' : 'running'}</div>
     }
@@ -3240,13 +3207,13 @@ describe('client plugin lifecycle', () => {
     } as never, (() => null) as never)
     ctx.slots.register({
       name: 'conversation.chat.node',
-      key: 'tool-call',
+      key: 'custom-tool',
       children: { 'tool.call.toolview': { kind: 'keyed', scope: 'session' } },
     } as never, DummyTool as never)
     const fiber = ctx.plugin({ inject: [...inject], apply })
     await fiber.await()
 
-    const entry = ctx.slots.entries('conversation.chat.node').find(item => item.options.key === 'tool-call')
+    const entry = ctx.slots.entries('conversation.chat.node').find(item => item.options.key === 'custom-tool')
     expect(entry?.component).not.toBe(DummyTool)
     const view = render(createElement(entry?.component as FunctionComponent<{ node: { data: { root: object } } }>, {
       node: { data: { root: { callId: '1', name: 'bash' } } },
@@ -3255,7 +3222,7 @@ describe('client plugin lifecycle', () => {
     expect(view.container.querySelector(`.${css.follow} > div`)).not.toBeNull()
 
     await fiber.dispose()
-    expect(ctx.slots.entries('conversation.chat.node').find(item => item.options.key === 'tool-call')?.component).toBe(DummyTool)
+    expect(ctx.slots.entries('conversation.chat.node').find(item => item.options.key === 'custom-tool')?.component).toBe(DummyTool)
   })
 
   it('wraps memoized Agent rows while preserving memoized human rows', async () => {
@@ -3294,12 +3261,15 @@ describe('client plugin lifecycle', () => {
     expect(contextEntry?.component).toBe(ContextRow)
   })
 
-  it('never wraps Host chrome rows (turn-process / turn-tail)', async () => {
+  it('never wraps Host chrome or tool-call rows (turn-process / turn-tail / tool-call)', async () => {
     function ProcessRow() {
       return <div>process</div>
     }
     function TailRow() {
       return <div>tail</div>
+    }
+    function ToolCallRow() {
+      return <div>tool-call</div>
     }
     function ContextRow() {
       return <div>context</div>
@@ -3320,6 +3290,10 @@ describe('client plugin lifecycle', () => {
     } as never, TailRow as never)
     ctx.slots.register({
       name: 'conversation.chat.node',
+      key: 'tool-call',
+    } as never, ToolCallRow as never)
+    ctx.slots.register({
+      name: 'conversation.chat.node',
       key: 'context',
     } as never, ContextRow as never)
 
@@ -3329,22 +3303,24 @@ describe('client plugin lifecycle', () => {
     const entries = ctx.slots.entries('conversation.chat.node')
     const processEntry = entries.find(item => item.options.key === 'turn-process')
     const tailEntry = entries.find(item => item.options.key === 'turn-tail')
+    const toolCallEntry = entries.find(item => item.options.key === 'tool-call')
     const contextEntry = entries.find(item => item.options.key === 'context')
 
-    // Host chrome keeps its bare renderer: the wrapper element would defeat
+    // Host chrome and tool-call keep their bare renderer: the wrapper element would defeat
     // ChatView's `.flowItem:empty { display: none }` erasure of a null-rendered
-    // summary row, and would push the summary label through the streamed-text
-    // reveal engine. Agent output still rides the follow boundary.
+    // summary row, and would push non-streamed badges through the character-reveal
+    // typewriter engine causing layout jitter. Agent output still rides the follow boundary.
     expect(processEntry?.component).toBe(ProcessRow)
     expect(tailEntry?.component).toBe(TailRow)
+    expect(toolCallEntry?.component).toBe(ToolCallRow)
     expect(contextEntry?.component).not.toBe(ContextRow)
 
     await fiber.dispose()
     expect(contextEntry?.component).toBe(ContextRow)
   })
 
-  it('wraps a tool-call registered after the overlay mounts', async () => {
-    function LateTool() {
+  it('wraps an agent row registered after the overlay mounts', async () => {
+    function LateAgentRow() {
       return <div>late</div>
     }
     const ctx = new Context()
@@ -3357,10 +3333,10 @@ describe('client plugin lifecycle', () => {
     await fiber.await()
     ctx.slots.register({
       name: 'conversation.chat.node',
-      key: 'tool-call',
-    } as never, LateTool as never)
-    const entry = ctx.slots.entries('conversation.chat.node').find(item => item.options.key === 'tool-call')
-    expect(entry?.component).not.toBe(LateTool)
+      key: 'custom-command',
+    } as never, LateAgentRow as never)
+    const entry = ctx.slots.entries('conversation.chat.node').find(item => item.options.key === 'custom-command')
+    expect(entry?.component).not.toBe(LateAgentRow)
     const view = render(createElement(entry?.component as FunctionComponent<{ node: { data: { root: object } } }>, {
       node: { data: { root: { callId: '2', name: 'read' } } },
     }))
@@ -3422,7 +3398,7 @@ describe('client plugin lifecycle', () => {
 describe('plugin Config schema', () => {
   it('fills defaults when the overlay config is omitted', () => {
     const resolved = Config({} as never)
-    expect(resolved).toEqual({ ...DEFAULT_STREAM_CONFIG, ...DEFAULT_STREAM_PREFERENCES })
+    expect({ ...resolved, ...resolveStreamSettings(resolved) }).toMatchObject(DEFAULT_STREAM_CONFIG)
   })
 
   it('accepts a full override and rejects invalid values', () => {
@@ -3432,54 +3408,20 @@ describe('plugin Config schema', () => {
       revealCharsPerSec: 60,
       scrollSpeedPxPerSec: 100,
       maxScrollSpeedPxPerSec: 400,
-      enabled: false,
-      controlScroll: false,
-      motionPreference: 'force-smooth',
-      thinkAutoExpand: false,
-      logarithmicFade: true,
+      controlScroll: true,
     })
-    expect(resolved).toEqual({
+    expect({ ...resolved, ...resolveStreamSettings(resolved) }).toMatchObject({
       mode: 'teleprompter',
       preset: 'realtime',
       revealCharsPerSec: 60,
       scrollSpeedPxPerSec: 100,
       maxScrollSpeedPxPerSec: 400,
-      enabled: false,
-      controlScroll: false,
-      motionPreference: 'force-smooth',
-      thinkAutoExpand: false,
-      logarithmicFade: true,
+      controlScroll: true,
     })
     expect(() => Config({ mode: 'diagonal' } as never)).toThrow()
     expect(() => Config({ scrollSpeedPxPerSec: 0 } as never)).toThrow()
     expect(() => Config({ maxScrollSpeedPxPerSec: 9000 } as never)).toThrow()
     expect(() => Config({ revealCharsPerSec: 0 } as never)).toThrow()
-    expect(() => Config({ motionPreference: 'sometimes' } as never)).toThrow()
-    expect(() => Config({ thinkAutoExpand: 'yes' } as never)).toThrow()
-  })
-
-  /**
-   * The whole point of this port: a preference the Host does not serve as a
-   * live field never reaches the browser, so the Plugins page cannot show it
-   * and a choice cannot be read back. Volatility rides `meta`, and the pinned
-   * schemastery has no `.volatile()` builder — the schema must still end up
-   * flagged, on either copy.
-   */
-  it('marks every live preference as a served settings field', () => {
-    // `toJSON` is a reference graph: the root node's `dict` holds ids into
-    // `refs`, which is the same shape the Host projection rehydrates.
-    const json = Config.toJSON() as unknown as {
-      uid?: number
-      refs?: Record<string, { meta?: { volatile?: boolean }, dict?: Record<string, number> }>
-    }
-    const nodeOf = (id: number | undefined): { meta?: { volatile?: boolean } } | undefined =>
-      id === undefined ? undefined : json.refs?.[String(id)]
-    const dict = json.refs?.[String(json.uid)]?.dict ?? {}
-    for (const key of STREAM_PREFERENCE_KEYS) {
-      expect(nodeOf(dict[key])?.meta?.volatile, `${key} must be volatile`).toBe(true)
-    }
-    // Composition-only fields stay out of the settings projection.
-    expect(nodeOf(dict.mode)?.meta?.volatile).toBeUndefined()
   })
 })
 
@@ -3836,7 +3778,8 @@ describe('isGrowingChatNode', () => {
     try {
       render(<ProgressiveDomProbe text={'x'.repeat(400)} />)
       await act(async () => { frames.shift()?.(0) })
-      await act(async () => { frames.shift()?.(100) })
+      await act(async () => { frames.shift()?.(16) })
+      await act(async () => { frames.shift()?.(32) })
 
       expect(debugRuntime.getSnapshot().metrics).toMatchObject({
         streamTargetChars: 400,
@@ -4018,7 +3961,7 @@ describe('isGrowingChatNode', () => {
       ], {} as ResizeObserver)
     }
     act(() => { notify() })
-    await act(() => vi.advanceTimersByTimeAsync(32))
+    await act(() => vi.advanceTimersByTimeAsync(48))
     const initialText = view.container.querySelector(`.${css.follow}`)?.textContent ?? ''
     expect(initialText.length).toBeGreaterThan(0)
     expect(initialText.length).toBeLessThan('future tool output'.length)

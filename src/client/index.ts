@@ -1,34 +1,34 @@
 import { createElement, useSyncExternalStore, type ComponentType } from 'react'
-import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: the connection Context merge and the plugins section's SlotMap
 // entry ('settings.plugin.item').
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
-import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
-import type { ConfigFormScope } from './smooth-stream-config-form.ts'
+import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { markdownAvailable } from './primitives-compat.tsx'
 import { TypewriterAssistantNodeView } from './TypewriterAssistantNodeView.tsx'
+import type { AssistantStepPart } from './flowPart.ts'
 import { wrapFollowNodeView, type FollowWrapProps } from './TypewriterToolNodeView.tsx'
 import { SmoothStreamCard } from './SmoothStreamCard.tsx'
+import { SmoothStreamPluginsPage } from './SmoothStreamPluginsPage.tsx'
+// Fork features kept across the upstream merge (upstream has none of these).
+import { installSmoothInputCursor } from './smoothInputCursor.ts'
+import { installSmoothMessageSend } from './smoothMessageSend.ts'
+import { installTableHoverStability } from './tableHoverStability.ts'
+
+// Exported so the offline verifier can render the built bundle exactly as the
+// two hosts do — the components are the only carriers of the switches, and the
+// client specs cannot run against prebuilt bundles.
+export { SmoothStreamCard, type SmoothStreamCardProps } from './SmoothStreamCard.tsx'
+export { SmoothStreamPluginsPage, type SmoothStreamPluginsPageProps } from './SmoothStreamPluginsPage.tsx'
 import { SmoothStreamCardController } from './smooth-stream-card-controller.ts'
 import { createSmoothStreamSettingsApi } from './smooth-stream-settings-api.ts'
-import { createConfigFormSettingsApi } from './smooth-stream-config-form.ts'
 import { DebugPanel } from './DebugPanel.tsx'
 import { debugRuntime } from './debugRuntime.ts'
 import { NS as SETTINGS_NS, CHAT_NS, en, zh, chatEn, chatZh } from './locales.ts'
 import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL, type StreamConfig } from '../config.ts'
-import {
-  DEFAULT_STREAM_PREFERENCES,
-  DEFAULT_STREAM_SETTINGS,
-  STREAM_CONFIG_ENTRY_ID,
-  STREAM_SETTINGS_NS,
-  readPreferences,
-  type StreamPreferences,
-  type StreamSettings,
-} from '../settings.ts'
-import { installSmoothInputCursor } from './smoothInputCursor.ts'
-import { installSmoothMessageSend } from './smoothMessageSend.ts'
-import { installTableHoverStability } from './tableHoverStability.ts'
+import { DEFAULT_STREAM_SETTINGS, STREAM_SETTINGS_NS, type StreamSettings } from '../settings.ts'
 
 /**
  * Cordis services required by the browser half. Only `slots` is load-bearing
@@ -38,23 +38,20 @@ import { installTableHoverStability } from './tableHoverStability.ts'
  */
 export const inject = ['slots']
 
-/**
- * Host settings document projection (DSH >= 0.1.5). Declared here because the
- * pinned settings package this bundle is type-checked against predates the
- * service; the augmentation merges with the running kernel's own declaration
- * when that one is present. `ctx.inject(['configForms'], ...)` keeps the
- * lookup optional, so an older kernel simply never enters that branch.
- */
-declare module '@deepseek-ai/cordis' {
-  interface Context {
-    configForms: {
-      /** @param entryId - profile entry id, which is also the settings namespace. */
-      get(entryId: string): unknown
-    }
-  }
-}
-
 type AssistantProps = ChatNodeViewProps<'assistant-step'>
+
+/**
+ * Structural view of the slot registry for the 0.1.7 sidebar Plugins page.
+ *
+ * The page's `plugins.bundle.config` keyed slot is absent from the client typings this
+ * package pins (`0.1.0-rc.6`), and one registration only ever needs `inject` and
+ * `register`, so those two methods are named here rather than widening the whole
+ * registry.
+ */
+interface PluginsPageSlots {
+  inject(slot: string, register: () => unknown): unknown
+  register(options: Record<string, unknown>, component: unknown): unknown
+}
 
 const STREAM_MODES: readonly string[] = ['typewriter', 'teleprompter']
 const STREAM_PRESETS: readonly string[] = ['realtime', 'balanced', 'silky']
@@ -92,6 +89,7 @@ const SKIP_WRAP = new Set([
   'command-input',
   'turn-process',
   'turn-tail',
+  'tool-call',
 ])
 
 /** React function/class or an exotic component such as memo/forwardRef/lazy. */
@@ -107,25 +105,13 @@ function isWrappableComponent(value: unknown): value is ComponentType<FollowWrap
  * global is absent when the client runs without its Host entry (defaults
  * apply), and any present-but-malformed value fails loudly instead of
  * rendering a half-configured view.
- *
- * The live preferences ride the same payload on Host halves that carry them;
- * an older Host half omits them and the shared defaults stand until the
- * settings document answers.
- * @returns The resolved configuration, and the preferences it carried.
+ * @returns The resolved configuration for the assistant node view.
  */
-function readBootConfig(): {
-  config: StreamConfig
-  preferences: StreamPreferences
-  version: string
-} {
+function readBootConfig(): StreamConfig {
   const raw = (globalThis as Record<string, unknown>)[STREAM_BOOT_GLOBAL]
   if (raw === undefined) {
     console.info('[dsh-smooth-stream] no host config bridge; using defaults')
-    return {
-      config: DEFAULT_STREAM_CONFIG,
-      preferences: DEFAULT_STREAM_PREFERENCES,
-      version: '',
-    }
+    return DEFAULT_STREAM_CONFIG
   }
   if (
     typeof raw !== 'object' || raw === null
@@ -137,12 +123,7 @@ function readBootConfig(): {
   ) {
     throw new Error(`[dsh-smooth-stream] malformed ${STREAM_BOOT_GLOBAL} boot global: ${JSON.stringify(raw)}`)
   }
-  const version = (raw as { version?: unknown }).version
-  return {
-    config: raw as StreamConfig,
-    preferences: readPreferences(raw as Record<string, unknown>),
-    version: typeof version === 'string' ? version : '',
-  }
+  return raw as StreamConfig
 }
 
 /**
@@ -199,16 +180,8 @@ function wrapAgentChatRows(
 class SettingsCell {
   private readonly listeners = new Set<() => void>()
   private card: SmoothStreamCardController | undefined
-  private value: StreamSettings
+  private value: StreamSettings = DEFAULT_STREAM_SETTINGS
   private pending = false
-
-  /**
-   * @param preferences - Preferences the boot bridge already resolved, so the
-   * first frames honor a configured switch instead of the shared defaults.
-   */
-  constructor(preferences: StreamPreferences = DEFAULT_STREAM_PREFERENCES) {
-    this.value = { ...DEFAULT_STREAM_SETTINGS, ...preferences }
-  }
 
   /** Re-point the cell at the plugin-owned settings controller. */
   attach(card: SmoothStreamCardController): () => void {
@@ -236,6 +209,7 @@ class SettingsCell {
       pending === this.pending
       && next.enabled === this.value.enabled
       && next.controlScroll === this.value.controlScroll
+      && next.preset === this.value.preset
       && next.motionPreference === this.value.motionPreference
       && next.thinkAutoExpand === this.value.thinkAutoExpand
       && next.logarithmicFade === this.value.logarithmicFade
@@ -250,6 +224,16 @@ class SettingsCell {
   /** False while an available settings service is resolving its authority. */
   takeoverEnabled(): boolean {
     return !this.pending && this.value.enabled
+  }
+
+  /**
+   * True only once an attached settings service has produced its loaded values.
+   * Until then — and when no settings service is composed at all — `value` is
+   * still the shared client default, so callers that must not let that default
+   * shadow the install-time config have to ask before trusting it.
+   */
+  ready(): boolean {
+    return this.card?.getSnapshot().status === 'ready'
   }
 
   readonly getSnapshot = (): StreamSettings => this.value
@@ -272,25 +256,13 @@ class SettingsCell {
  * @param ctx - Browser context carrying the shared slot registry.
  */
 export function apply(ctx: ClientContext): void {
-  const boot = readBootConfig()
-  const config = boot.config
-  const settings = new SettingsCell(boot.preferences)
+  const config = readBootConfig()
+  const settings = new SettingsCell()
   const useControlScroll = (): boolean => useSyncExternalStore(
     settings.subscribe,
     () => settings.getSnapshot().controlScroll,
     () => settings.getSnapshot().controlScroll,
   )
-
-  ctx.effect(installSmoothInputCursor, 'dsh-smooth-stream: smooth input cursor')
-  ctx.effect(
-    () => installSmoothMessageSend({
-      enabled: () => settings.getSnapshot().enabled,
-      motionPreference: () => settings.getSnapshot().motionPreference,
-      subscribe: settings.subscribe,
-    }),
-    'dsh-smooth-stream: smooth message send',
-  )
-  ctx.effect(installTableHoverStability, 'dsh-smooth-stream: stable table hover geometry')
 
   /**
    * Layered `t` for the assistant renderer.
@@ -341,18 +313,16 @@ export function apply(ctx: ClientContext): void {
     }
   })
 
-  /**
-   * Wire one settings source into the live preference cell and the diagnostics
-   * bridge. Exactly one source is live per page: the Config projection
-   * (DSH >= 0.1.5) or the plugin's own RPC channel (≤ 0.1.4).
-   * @param slotCtx - Context carrying the slot registry and locale.
-   * @param card - The staged controller over that source.
-   * @returns Disposer releasing the cell, the diagnostics bridge, and the controller.
-   */
-  const mountSettingsCard = (
-    slotCtx: ClientContext,
-    card: SmoothStreamCardController,
-  ): (() => void) => {
+  // The card talks to the plugin-owned loopback RPC, so the core settings
+  // namespace allowlist cannot make it disappear. The stream still applies
+  // with defaults when the optional Settings UI or Connection is absent.
+  ctx.inject(['slots', 'locale', 'connection'], (settingsCtx) => {
+    const card = new SmoothStreamCardController(
+      // The shared Context augmentation also carries the Host-side Connection
+      // shape. This browser entry runs after the client provider installs its
+      // handle, so narrow through unknown to its client contract here.
+      createSmoothStreamSettingsApi(settingsCtx.get('connection') as unknown as ConnectionHandle),
+    )
     const detachSettings = settings.attach(card)
     const syncDebug = (): void => {
       const snapshot = card.getSnapshot()
@@ -373,11 +343,31 @@ export function apply(ctx: ClientContext): void {
     const detachDebug = card.subscribe(syncDebug)
     syncDebug()
     card.start()
-    slotCtx.effect(
-      () => slotCtx.locale.register(SETTINGS_NS, { zh, en }),
-      'dsh-smooth-stream: settings dictionaries',
-    )
-    const detachPanel = slotCtx.slots.inject('conversation.session.header.utilities', () => slotCtx.slots.register({
+    settingsCtx.effect(() => settingsCtx.locale.register(SETTINGS_NS, { zh, en }), 'dsh-smooth-stream: settings dictionaries')
+    settingsCtx.slots.inject('settings.plugin.item', () => settingsCtx.slots.register({
+      name: 'settings.plugin.item',
+      id: 'smooth-stream',
+      key: STREAM_SETTINGS_NS,
+      order: 30,
+      locale: SETTINGS_NS,
+      inject: () => card.inject(),
+    // Older Harness declares this slot as a list (`id`); newer Harness uses a
+    // keyed slot filtered by the Host settings namespace (`key`).
+    } as never, SmoothStreamCard))
+    // 0.1.7 moved plugin configuration out of Settings into the sidebar's
+    // Plugins panel. The same controller feeds its bundle configuration.
+    // On 0.1.5 the bundle slot is absent, leaving registration pending, and
+    // this registration pending and keeps showing the card in Settings. The
+    // registry is narrowed structurally because the pinned 0.1.5 client typings
+    // do not declare that slot at all.
+    const pageSlots = settingsCtx.slots as unknown as PluginsPageSlots
+    pageSlots.inject('plugins.bundle.config', () => pageSlots.register({
+      name: 'plugins.bundle.config',
+      key: 'dsh-smooth-stream',
+      locale: SETTINGS_NS,
+      inject: () => card.inject(),
+    }, SmoothStreamPluginsPage))
+    settingsCtx.slots.inject('conversation.session.header.utilities', () => settingsCtx.slots.register({
       name: 'conversation.session.header.utilities',
       id: 'smooth-stream-debug',
       order: 40,
@@ -385,80 +375,11 @@ export function apply(ctx: ClientContext): void {
       inject: () => debugRuntime.panelFace(),
     }, DebugPanel))
     return () => {
-      detachPanel()
       card.stop()
       detachDebug()
       detachSettings()
       detachBinding()
     }
-  }
-
-  // One settings surface per generation, and the kernel picks it — by waiting,
-  // never by guessing. Each generation is identified by something that ONLY it
-  // has, and each branch waits for its own marker for as long as the client
-  // graph takes:
-  //
-  //  * DSH >= 0.1.5 provides `configForms`: this entry's volatile Config is
-  //    served as a settings document, and the Plugins page hosts the entry's
-  //    own page (`plugins.item`, id = the settings namespace).
-  //  * ≤ 0.1.4 declares the `settings.plugin.item` list this plugin's legacy
-  //    card registers into, and has no Config projection at all.
-  //
-  // Asking "is it here yet?" once from either side is what broke: the service
-  // and this half are not ordered against each other, so a snapshot check
-  // committed to the retired RPC surface on a kernel that mounts the modern one
-  // a moment later — the card vanished and the settings read hit a route that
-  // generation no longer serves.
-  ctx.inject(['slots', 'locale', 'configForms'], (formCtx) => {
-    const card = new SmoothStreamCardController(createConfigFormSettingsApi(
-      formCtx.configForms.get(STREAM_CONFIG_ENTRY_ID) as unknown as ConfigFormScope,
-      { version: boot.version, installation: 'unmanaged' },
-    ))
-    const detachCard = mountSettingsCard(formCtx, card)
-    // The bundle's own row on the Plugins page gains a Configure control that
-    // opens this entry's page, keyed by `<package name>#<patch row id>` — the
-    // same seat harness-proxy uses. The official-style `plugins.item` card
-    // would put the entry in the Official group instead, where users managing
-    // the installed bundle from its own page never find it.
-    const unregisterRow = formCtx.slots.inject('plugins.row.config', () => formCtx.slots.register({
-      name: 'plugins.row.config',
-      key: 'dsh-smooth-stream#smooth-stream',
-      locale: SETTINGS_NS,
-      inject: () => card.inject(),
-    } as never, SmoothStreamCard))
-    return () => {
-      unregisterRow()
-      detachCard()
-    }
-  })
-
-  ctx.inject(['slots', 'locale', 'connection'], (settingsCtx) => {
-    let detachCard: (() => void) | undefined
-    // The old list is the marker: a kernel without the Config projection
-    // declares it during startup, and a kernel with one never does — so this
-    // branch mounts nothing at all on the generation that has a served
-    // document, and needs no clock to know that.
-    settingsCtx.slots.inject('settings.plugin.item', () => {
-      if (settingsCtx.get('configForms') !== undefined) return () => {}
-      const card = new SmoothStreamCardController(
-        // The shared Context augmentation also carries the Host-side Connection
-        // shape. This browser entry runs after the client provider installs its
-        // handle, so narrow through unknown to its client contract here.
-        createSmoothStreamSettingsApi(settingsCtx.get('connection') as unknown as ConnectionHandle),
-      )
-      detachCard = mountSettingsCard(settingsCtx, card)
-      return settingsCtx.slots.register({
-        name: 'settings.plugin.item',
-        id: 'smooth-stream',
-        key: STREAM_SETTINGS_NS,
-        order: 30,
-        locale: SETTINGS_NS,
-        inject: () => card.inject(),
-      // Older Harness declares this slot as a list (`id`); newer Harness uses a
-      // keyed slot filtered by the Host settings namespace (`key`).
-      } as never, SmoothStreamCard)
-    })
-    return () => { detachCard?.() }
   })
 
   const configured = function StreamConfiguredView(props: AssistantProps) {
@@ -469,13 +390,25 @@ export function apply(ctx: ClientContext): void {
     )
     return createElement(TypewriterAssistantNodeView, {
       ...props,
+      // Kernels from 0.1.7 place one assistant step at two flow parts — the
+      // reasoning member of the Turn's process disclosure and the response
+      // node — and hand the seat a `groupPart` so the renderer paints only its
+      // own blocks. The pinned kernel version does not declare the field on the
+      // seat props, so it is narrowed here and stays undefined on older kernels
+      // (which render each step once and expect every block).
+      groupPart: (props as { groupPart?: AssistantStepPart }).groupPart,
       // Override the seat's single-namespace binding with the layered lookup
       // described above. Falls back to the seat's own binding only if the
       // locale service never arrived (renderer then receives the prop it
       // already had).
       ...(assistantT === undefined ? {} : { t: assistantT }),
       mode: config.mode,
-      preset: config.preset,
+      // Loaded settings hold the resolved preset (user layer over the install
+      // config), so they own the prop. Without them — no settings service, a
+      // failed load, or the frames before the first read lands — the shared
+      // client default is NOT an authority on the installed preset; the boot
+      // config is.
+      preset: settings.ready() ? preferences.preset ?? config.preset : config.preset,
       revealCharsPerSec: config.revealCharsPerSec,
       scrollSpeedPxPerSec: config.scrollSpeedPxPerSec,
       maxScrollSpeedPxPerSec: config.maxScrollSpeedPxPerSec,
@@ -486,54 +419,111 @@ export function apply(ctx: ClientContext): void {
     })
   }
   ctx.slots.inject('conversation.chat.node', () => {
-    // Deferred by a microtask: the Harness split-chat client mutates the slot
-    // map while inject callbacks are still running, and a synchronous
-    // register() from inside the callback re-enters the host's slot iteration.
-    let active = true
-    let cleanup = (): void => {}
-    queueMicrotask(() => {
-      if (!active) return
-      let releaseTakeover: (() => void) | undefined
+    let releaseTakeover: (() => void) | undefined
+    let usedSwap = false
 
-      const syncTakeover = (): void => {
-        if (!settings.takeoverEnabled()) {
-          releaseTakeover?.()
-          releaseTakeover = undefined
-          return
+    const syncTakeover = (): void => {
+      // The takeover renders assistant text itself, so it needs the kernel's
+      // markdown renderer. Without it the plugin would have to fall back to
+      // plain text — worse than the kernel's own view — so it declines the
+      // slot instead. A kernel whose primitive package renamed its exports
+      // (0.1.7 dropped the size-suffixed icons) still streams through the
+      // kernel renderer, and `primitives-compat` keeps that from being a
+      // crash that silently abdicates this entry.
+      if (!markdownAvailable) {
+        console.warn('[dsh-smooth-stream] markdown primitive unavailable; leaving assistant rendering to the kernel')
+        return
+      }
+      if (!settings.takeoverEnabled()) {
+        const release = releaseTakeover
+        releaseTakeover = undefined
+        release?.()
+        return
+      }
+      if (releaseTakeover !== undefined) return
+      const unwrap = wrapAgentChatRows(ctx, useControlScroll)
+      // dsh 0.2.x renders every keyed entry of `conversation.chat.node` as
+      // its own seat, so a lower-priority registration no longer shadows the
+      // built-in assistant row — the same assistant step then renders twice
+      // (built-in + takeover), duplicating every reasoning block in the
+      // transcript. Swap the built-in entry's component in place instead,
+      // exactly like the other keyed rows below; this keeps the original
+      // children, locale, and inject seats on every kernel generation. The
+      // shadow registration survives only as a fallback for compositions
+      // that declare no built-in assistant row to swap.
+      const builtin = ctx.slots.entries('conversation.chat.node').find(
+        entry => entry.options.key === 'assistant-step'
+          // The pinned SlotOptions type predates `registrant`; every current
+          // runtime carries it (see the register spread in the slots package).
+          && (entry.options as { registrant?: string }).registrant !== 'dsh-smooth-stream'
+          && entry.component !== configured,
+      )
+      let unshadow: () => void
+      if (builtin !== undefined && isWrappableComponent(builtin.component)) {
+        usedSwap = true
+        const inner = builtin.component as ComponentType<FollowWrapProps>
+        builtin.component = configured
+        unshadow = () => {
+          if (builtin.component === configured) builtin.component = inner
         }
-        if (releaseTakeover !== undefined) return
-        const unwrap = wrapAgentChatRows(ctx, useControlScroll)
-        const unshadow = ctx.slots.register({
+      } else {
+        unshadow = ctx.slots.register({
           name: 'conversation.chat.node',
           key: 'assistant-step',
           priority: -100,
-          // `chat` on the split-chat Harness this build is type-checked against:
-          // `assistant-step` is owned by the `chat` package there, and the slot
-          // type binds the renderer's `t` to that namespace. Upstream's
-          // `conversation` is the namespace the pinned Harness registers, so the
-          // layered `t` built above is what keeps `image.*` and the plugin's own
-          // keys resolving; it is handed to the renderer as a prop and wins over
-          // this seat-level binding.
-          locale: 'chat',
+          // `conversation` (not `chat`): it is the namespace the pinned Harness
+          // actually registers, so it is the one whose keys must keep resolving.
+          // The layered `t` handed to the renderer covers what this namespace
+          // does not own. A namespace the composition does not declare would
+          // degrade every `t()` call to its raw key.
+          locale: 'conversation',
           registrant: 'dsh-smooth-stream',
         }, configured)
-        releaseTakeover = () => {
-          // Stop observing slot changes before the shadow entry is removed.
-          unwrap()
-          unshadow()
-        }
       }
+      releaseTakeover = () => {
+        // Stop observing slot changes before the takeover is removed.
+        unwrap()
+        unshadow()
+      }
+    }
 
-      const unsubscribe = settings.subscribe(syncTakeover)
+    // If the shadow fallback was taken because the built-in assistant row
+    // had not registered yet, re-take through the in-place swap as soon as
+    // it appears, so 0.2.x never renders the row twice.
+    const offSlotChange = ctx.on('slots/changed', (key: string) => {
+      if (key !== 'conversation.chat.node' || usedSwap || releaseTakeover === undefined) return
+      if (!ctx.slots.entries('conversation.chat.node').some(entry => entry.options.key === 'assistant-step'
+        && (entry.options as { registrant?: string }).registrant !== 'dsh-smooth-stream')) return
+      if (!settings.takeoverEnabled()) return
+      const release = releaseTakeover
+      releaseTakeover = undefined
+      release()
       syncTakeover()
-      cleanup = () => {
-        unsubscribe()
-        releaseTakeover?.()
-      }
     })
+
+    const unsubscribe = settings.subscribe(syncTakeover)
+    syncTakeover()
     return () => {
-      active = false
-      cleanup()
+      offSlotChange()
+      unsubscribe()
+      const release = releaseTakeover
+      releaseTakeover = undefined
+      release?.()
     }
   })
+
+  // --- Fork-only features re-applied on top of the upstream implementation ---
+  // The smooth caret inside the composer and the sent-bubble animation read the
+  // live preferences through the same SettingsCell the renderer uses, so the
+  // global on/off switch and the motion preference keep governing them.
+  ctx.effect(installSmoothInputCursor, 'dsh-smooth-stream: smooth input cursor')
+  ctx.effect(
+    () => installSmoothMessageSend({
+      enabled: () => settings.getSnapshot().enabled,
+      motionPreference: () => settings.getSnapshot().motionPreference,
+      subscribe: settings.subscribe,
+    }),
+    'dsh-smooth-stream: smooth message send',
+  )
+  ctx.effect(installTableHoverStability, 'dsh-smooth-stream: stable table hover geometry')
 }

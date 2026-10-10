@@ -7,6 +7,7 @@ import {
   type StreamDebugTuning,
   type StreamMotionPreference,
   type StreamSettings,
+  type StreamSmoothingPreset,
 } from '../settings.ts'
 import type {
   StreamDebugSettingsView,
@@ -24,6 +25,7 @@ export interface SmoothStreamCardState {
   failed: boolean
   enabled: boolean
   controlScroll: boolean
+  preset: StreamSmoothingPreset
   motionPreference: StreamMotionPreference
   thinkAutoExpand: boolean
   logarithmicFade: boolean
@@ -55,7 +57,7 @@ export class SmoothStreamCardController {
   private readonly store = createSnapshotStore<SmoothStreamCardState>(this.projection())
   private loaded: StreamSettingsView | undefined
   private loadedDebug: StreamDebugSettingsView | undefined
-  private stagedBase: Pick<StreamSettings, 'enabled' | 'controlScroll' | 'motionPreference' | 'thinkAutoExpand' | 'logarithmicFade'> | undefined
+  private stagedBase: Pick<StreamSettings, 'enabled' | 'controlScroll' | 'preset' | 'motionPreference' | 'thinkAutoExpand' | 'logarithmicFade'> | undefined
   private stagedDebug: Pick<StreamSettings, 'debugEnabled' | 'debugTuning'> | undefined
   private saving = false
   private failed = false
@@ -64,51 +66,17 @@ export class SmoothStreamCardController {
   private restartRequired = false
   private loadGeneration = 0
   private loadStatus: 'loading' | 'ready' | 'unavailable' = 'loading'
-  private detachSource: (() => void) | undefined
 
   constructor(private readonly api: SmoothStreamSettingsApi) {}
 
   /** Begin the background read after the card has been registered. */
   start(): void {
     void this.load()
-    // A source that can report document changes — the Config projection — also
-    // lets an edit made elsewhere (the Plugins page, another browser window)
-    // reach the streaming preferences without a reload. Staged edits are
-    // unaffected: a draft stays in front of the loaded value until it is saved
-    // or dropped.
-    this.detachSource = this.api.subscribe?.(() => { void this.refresh() })
   }
 
   /** Ignore a late response after the surrounding optional services unload. */
   stop(): void {
     this.loadGeneration += 1
-    this.detachSource?.()
-    this.detachSource = undefined
-  }
-
-  /**
-   * Re-read the accepted document without disturbing staged edits or the
-   * visible loading state: a change notification is not a reload request.
-   */
-  private async refresh(): Promise<void> {
-    const generation = this.loadGeneration
-    try {
-      const view = await this.api.read()
-      if (generation !== this.loadGeneration) return
-      this.loaded = view
-      this.loadStatus = 'ready'
-      if (this.loadedDebug === undefined && this.stagedDebug === undefined) {
-        try {
-          this.loadedDebug = await this.api.readDebug()
-        } catch {
-          this.loadedDebug = undefined
-        }
-      }
-      this.publish()
-    } catch {
-      // A source that cannot answer keeps whatever the last accepted read left;
-      // only an explicit reload reports the surface as unavailable.
-    }
   }
 
   /** Current card snapshot, also consumed by the streaming preference cell. */
@@ -127,11 +95,12 @@ export class SmoothStreamCardController {
       hooks: { smoothStreamCard: this.store },
       edit: (patch) => {
         if (this.saving) return
-        if (patch.enabled !== undefined || patch.controlScroll !== undefined || patch.motionPreference !== undefined || patch.thinkAutoExpand !== undefined || patch.logarithmicFade !== undefined) {
+        if (patch.enabled !== undefined || patch.controlScroll !== undefined || patch.preset !== undefined || patch.motionPreference !== undefined || patch.thinkAutoExpand !== undefined || patch.logarithmicFade !== undefined) {
           this.stagedBase = {
             ...this.baseValues(),
             ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
             ...(patch.controlScroll === undefined ? {} : { controlScroll: patch.controlScroll }),
+            ...(patch.preset === undefined ? {} : { preset: patch.preset }),
             ...(patch.motionPreference === undefined ? {} : { motionPreference: patch.motionPreference }),
             ...(patch.thinkAutoExpand === undefined ? {} : { thinkAutoExpand: patch.thinkAutoExpand }),
             ...(patch.logarithmicFade === undefined ? {} : { logarithmicFade: patch.logarithmicFade }),
@@ -179,10 +148,11 @@ export class SmoothStreamCardController {
     }
   }
 
-  private baseValues(): Pick<StreamSettings, 'enabled' | 'controlScroll' | 'motionPreference' | 'thinkAutoExpand' | 'logarithmicFade'> {
+  private baseValues(): Pick<StreamSettings, 'enabled' | 'controlScroll' | 'preset' | 'motionPreference' | 'thinkAutoExpand' | 'logarithmicFade'> {
     return this.stagedBase ?? {
       enabled: this.loaded?.enabled ?? DEFAULT_STREAM_SETTINGS.enabled,
       controlScroll: this.loaded?.controlScroll ?? DEFAULT_STREAM_SETTINGS.controlScroll,
+      preset: this.loaded?.preset ?? DEFAULT_STREAM_SETTINGS.preset,
       motionPreference: this.loaded?.motionPreference ?? DEFAULT_STREAM_SETTINGS.motionPreference,
       thinkAutoExpand: this.loaded?.thinkAutoExpand ?? DEFAULT_STREAM_SETTINGS.thinkAutoExpand,
       logarithmicFade: this.loaded?.logarithmicFade ?? DEFAULT_STREAM_SETTINGS.logarithmicFade,

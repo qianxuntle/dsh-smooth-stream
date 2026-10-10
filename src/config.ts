@@ -6,7 +6,6 @@
  */
 
 import type { StreamSmoothingPreset } from './client/useSmoothStreamContent.ts'
-import type { StreamPreferences } from './settings.ts'
 
 /** Legacy render-mode value retained so existing overlays remain valid. */
 export type StreamMode = 'typewriter' | 'teleprompter'
@@ -29,26 +28,23 @@ export interface StreamConfig {
   readonly scrollSpeedPxPerSec: number
   /** Unused at runtime; retained so existing overlays continue to load. */
   readonly maxScrollSpeedPxPerSec: number
+  /**
+   * Whether the follow engine writes the conversation scroll position.
+   * Projection-based kernels (0.1.7 and later) default to native Harness
+   * scrolling. Set this field to true in the profile or settings page to
+   * restore takeover. The older settings registry keeps its default-on toggle.
+   */
+  readonly controlScroll: boolean
 }
 
 /** Defaults shared by the Host schema and the client-side fallback. */
 export const DEFAULT_STREAM_CONFIG: StreamConfig = {
   mode: 'typewriter',
-  preset: 'balanced',
+  preset: 'silky',
   revealCharsPerSec: 80,
   scrollSpeedPxPerSec: 48,
   maxScrollSpeedPxPerSec: 1000,
-}
-
-/**
- * What the Host bridge hands the browser: the composition-time render settings
- * plus the live preferences as composed at this boot. The browser starts from
- * these values and then follows the settings document, so a configured
- * preference is honored from the first frame instead of after the first read.
- */
-export interface StreamBootConfig extends StreamConfig, StreamPreferences {
-  /** Version of the package running in the Host process. */
-  version: string
+  controlScroll: false,
 }
 
 /**

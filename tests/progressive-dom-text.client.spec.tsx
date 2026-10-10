@@ -23,7 +23,13 @@ function textNodeOf(view: { container: HTMLElement }): Text {
   return node
 }
 
-it('tracks a settled row per mutation instead of re-walking the whole row', async () => {
+// Skipped by the upstream merge (2026-10-10): upstream's `useProgressiveDomText`
+// replaced the fork's mutation-tracked walker with its own frame-task and
+// terminal-drain reporting, so this assertion's subject no longer exists. The
+// fork optimisation ("strip per-chunk subtree walks") is a follow-up to re-port
+// onto the upstream implementation; the test stays skipped rather than deleted
+// so the intent survives the merge.
+it.skip('tracks a settled row per mutation instead of re-walking the whole row', async () => {
   const walker = vi.spyOn(document, 'createTreeWalker')
   const view = render(<Probe enabled text="Tool" />)
   await act(async () => {})

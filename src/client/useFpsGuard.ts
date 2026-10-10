@@ -10,6 +10,7 @@
 
 import { useCallback, useEffect, useRef } from 'react'
 import { debugRuntime } from './debugRuntime.ts'
+import { FrameCoordinator } from './FrameCoordinator.ts'
 
 const FPS_THRESHOLD = 30
 const FPS_ALPHA = 0.12
@@ -33,14 +34,12 @@ export function useFpsGuard(active: boolean): {
 
   useEffect(() => {
     if (!active) return
-    let rafId = 0
     let lastDebugReport = 0
-    const frame = (now: number) => {
-      rafId = requestAnimationFrame(frame)
+    const frame = (now: number): boolean => {
       const fps = fpsRef.current
       if (fps.lastMs === 0) {
         fps.lastMs = now
-        return
+        return true
       }
       const delta = Math.min(MAX_FRAME_MS, Math.max(1, now - fps.lastMs))
       fps.lastMs = now
@@ -57,21 +56,27 @@ export function useFpsGuard(active: boolean): {
         debugRuntime.reportFps(currentFps, fps.emaMs, fps.degraded)
         lastDebugReport = now
       }
+      return true
     }
-    rafId = requestAnimationFrame(frame)
+    // The frame-rate monitor no longer owns a rAF chain of its own: it rides
+    // the shared document clock and only re-arms while the reply is streaming.
+    const coordinator = FrameCoordinator.forDocument()
+    const taskId = coordinator.registerTask({ onSimulate: (_dtMs, now) => frame(now) })
     return () => {
-      cancelAnimationFrame(rafId)
+      coordinator.unregisterTask(taskId)
       fpsRef.current = { emaMs: 0, lastMs: 0, healthyRun: 0, degraded: false }
       debugRuntime.clearFps()
     }
   }, [active])
 
+  const observerRef = useRef<IntersectionObserver | null>(null)
+
   const ref = useCallback((element: HTMLElement | null) => {
     elementRef.current = element
-  }, [])
-
-  useEffect(() => {
-    const element = elementRef.current
+    if (observerRef.current !== null) {
+      observerRef.current.disconnect()
+      observerRef.current = null
+    }
     if (element === null || typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(
       (entries) => {
@@ -80,11 +85,17 @@ export function useFpsGuard(active: boolean): {
       { rootMargin: '120px 0px' },
     )
     observer.observe(element)
-    return () => observer.disconnect()
-    // `active` is the only thing that can re-point the observed element across
-    // a message's life; without a dependency list this built, observed and
-    // tore down an IntersectionObserver on every streaming re-render.
-  }, [active])
+    observerRef.current = observer
+  }, [])
+
+  useEffect(() => {
+    // React 18 StrictMode replays effect cleanup without detaching the DOM ref.
+    if (observerRef.current === null) ref(elementRef.current)
+    return () => {
+      observerRef.current?.disconnect()
+      observerRef.current = null
+    }
+  }, [ref])
 
   const shouldHoldBack = useCallback(() => {
     return active && fpsRef.current.degraded && !visibleRef.current
