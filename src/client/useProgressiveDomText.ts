@@ -22,6 +22,26 @@ interface TextRevealRecord {
 /** Last presented text per root, retained across follow lifecycle flips. */
 const ledgerByRoot = new WeakMap<HTMLElement, Map<Text, TextRevealRecord>>()
 
+/**
+ * Reveal frontier kept per root when a Text node leaves the document.
+ *
+ * React re-renders the streaming tail by replacing nodes instead of editing them
+ * in place, and a replacement arrives as a brand-new Text with no record. Writing
+ * an empty string for it re-typed text the reader had already seen — which is
+ * what the output "rewinding" looked like. A replacement whose text still starts
+ * with the presented prefix now continues from that prefix instead.
+ */
+interface TextRevealCarry {
+  chars: readonly string[]
+  shown: number
+  at: number
+}
+
+const carryByRoot = new WeakMap<HTMLElement, TextRevealCarry[]>()
+const CARRY_LIMIT = 12
+const CARRY_TTL_MS = 1500
+const nowMs = (): number => (typeof performance === 'undefined' ? Date.now() : performance.now())
+
 const SKIP_TEXT_SELECTOR = [
   '[aria-hidden="true"]',
   '[aria-live]',
@@ -81,6 +101,41 @@ export function useProgressiveDomText(
         callback(current as Text)
         current = walker.nextNode()
       }
+    }
+
+    const carryLedger = (): TextRevealCarry[] => {
+      let list = carryByRoot.get(root)
+      if (list === undefined) {
+        list = []
+        carryByRoot.set(root, list)
+      }
+      return list
+    }
+
+    const rememberCarry = (record: TextRevealRecord): void => {
+      if (record.shown <= 0) return
+      const list = carryLedger()
+      list.push({ chars: record.chars, shown: record.shown, at: nowMs() })
+      while (list.length > CARRY_LIMIT) list.shift()
+    }
+
+    /**
+     * Frontier a replacement may inherit. Its text has to still begin with the
+     * presented prefix, so a character the reader never saw is never skipped;
+     * the entry is consumed once, so the siblings of a split reveal normally.
+     */
+    const takeCarry = (chars: readonly string[]): number => {
+      const list = carryLedger()
+      const now = nowMs()
+      while (list.length > 0 && now - list[0]!.at > CARRY_TTL_MS) list.shift()
+      for (let index = list.length - 1; index >= 0; index -= 1) {
+        const entry = list[index]!
+        if (entry.shown > chars.length) continue
+        if (commonPrefix(entry.chars, chars) < entry.shown) continue
+        list.splice(index, 1)
+        return entry.shown
+      }
+      return 0
     }
 
     const settle = (text: Text): void => {
@@ -148,7 +203,7 @@ export function useProgressiveDomText(
       if (!revealable(node, root)) return
       const chars = [...full]
       const preserved = preserve === undefined
-        ? 0
+        ? takeCarry(chars)
         : Math.min(preserve.shown, commonPrefix(preserve.chars, chars))
       const record = { chars, full, shown: preserved }
       records.set(node, record)
@@ -175,6 +230,9 @@ export function useProgressiveDomText(
     const forget = (from: Node): void => {
       forEachText(from, (text) => {
         if (root.contains(text)) return
+        const record = records.get(text)
+        // Hand the frontier to whatever replaces this node before dropping it.
+        if (record !== undefined) rememberCarry(record)
         records.delete(text)
         pending.delete(text)
       })

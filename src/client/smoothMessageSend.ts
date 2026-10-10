@@ -296,7 +296,10 @@ function startMotion(
   continuation?: { ghost: HTMLElement; label: HTMLElement; width: number; height: number; opacity: number; right: number; top: number; ms: number; phase: number },
   ensureFlowPosition?: (flow: HTMLElement) => void,
 ): FunnelMotion | undefined {
-  if (typeof bubble.animate !== 'function' || bubble.textContent?.trim() === '') return undefined
+  // Attachment-only messages carry no text, but they still get the flight: the
+  // capsule is the bubble's paint and an empty label is a valid capsule. Bailing
+  // on empty text used to leave image-only sends with no animation at all.
+  if (typeof bubble.animate !== 'function') return undefined
   const target = bubble.getBoundingClientRect()
   const composer = document.querySelector<HTMLElement>('[data-composer-card], [data-composer-input]')
   const origin = composer?.getBoundingClientRect()
@@ -479,7 +482,12 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     if (!(target instanceof Element) || target.closest('[data-composer-card], [data-composer-input]') === null) return
     if (event.type === 'keydown') {
       const key = event as KeyboardEvent
-      if (key.key !== 'Enter' || key.shiftKey || key.isComposing) return
+      // `isComposing` is deliberately not consulted. Most Chinese IMEs commit
+      // the candidate and submit on the same Enter, so skipping composing
+      // keystrokes left those sends with no recorded gesture — and therefore no
+      // flight whenever the host rendered no echo row. A record that turns out
+      // not to be a send is harmless: it only arms the 1s fallback window.
+      if (key.key !== 'Enter' || key.shiftKey) return
     } else if (event.type === 'pointerdown') {
       const button = target.closest('button')
       if (button === null || !/发送|send/i.test(button.getAttribute('aria-label') ?? '')) return
@@ -519,6 +527,12 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
       }
     }
 
+    // New flows are registered before the rows are matched: a flow element and
+    // its first rows arrive in the same mutation batch, so registering after the
+    // loop made `flows.has(flow)` false for the first message of a freshly
+    // mounted conversation — the fallback then never armed.
+    for (const flow of newFlows) flows.add(flow)
+
     for (const row of rows) {
       if (!row.isConnected) continue
       const flow = row.closest<HTMLElement>('[data-chat-flow]')
@@ -552,7 +566,6 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         register(startMotion(bubble, row, done, undefined, ensureFlowPosition))
       }
     }
-    for (const flow of newFlows) flows.add(flow)
     for (const removed of removedEchoes) {
       const echo = echoes.get(removed.flow)?.find(item => item.text === removed.text)
       echo?.motion?.stop()

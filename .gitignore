@@ -22,3 +22,8 @@ benchmarks/results/
 .workbuddy/
 .gtoffice/
 skills-lock.json
+
+# Local build snapshots and scratch probes (never committed).
+lib.bak-*/
+.tmp-probe/
+

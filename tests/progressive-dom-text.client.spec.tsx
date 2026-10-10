@@ -52,6 +52,44 @@ it.skip('tracks a settled row per mutation instead of re-walking the whole row',
   expect(view.container.textContent).toBe('Tool result')
 })
 
+/** Let the shared frame clock reveal a few characters of a fresh row. */
+async function revealSome(view: { container: HTMLElement }): Promise<string> {
+  await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 160) }) })
+  const shown = view.container.textContent ?? ''
+  expect(shown.length, 'the row has to reveal something before the swap').toBeGreaterThan(0)
+  return shown
+}
+
+it('keeps the presented prefix when the renderer replaces the text node', async () => {
+  const view = render(<Probe enabled text={'Tool result '.repeat(12)} />)
+  const shown = await revealSome(view)
+
+  // React re-renders a streaming tail by replacing the node. The replacement
+  // carries the grown text and must continue from what was already presented
+  // instead of being cleared and re-typed — the output "rewinding" this guards
+  // against.
+  const host = view.container.querySelector('div')!
+  host.replaceChild(document.createTextNode(`${shown} and more`), textNodeOf(view))
+  await act(async () => {})
+  expect(view.container.textContent?.startsWith(shown)).toBe(true)
+  expect((view.container.textContent ?? '').length).toBeGreaterThanOrEqual(shown.length)
+})
+
+it('does not hand a frontier to text that changed', async () => {
+  const view = render(<Probe enabled text={'Tool result '.repeat(12)} />)
+  await revealSome(view)
+
+  // Genuinely different content is not the same character sequence, so it
+  // reveals from scratch instead of inheriting a frontier it never had. The
+  // assertion stays frame-agnostic: a frame may slip in during `act`.
+  const host = view.container.querySelector('div')!
+  host.replaceChild(document.createTextNode('Different'), textNodeOf(view))
+  await act(async () => {})
+  const after = view.container.textContent ?? ''
+  expect(after).not.toBe('Different')
+  expect(after.length).toBeLessThan('Different'.length)
+})
+
 it('attaches no observer to a row that never revealed text', async () => {
   const created: MutationObserver[] = []
   const Original = globalThis.MutationObserver

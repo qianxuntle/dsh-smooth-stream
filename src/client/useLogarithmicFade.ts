@@ -526,7 +526,13 @@ export class LogarithmicFadeController {
         : start
     ), Infinity)
     const retainedBySpan = new Map<string, FadeCharacter>()
-    for (const character of old) retainedBySpan.set(`${String(character.start)}:${String(character.end)}`, character)
+    const retainedByEnd = new Map<number, FadeCharacter[]>()
+    for (const character of old) {
+      retainedBySpan.set(`${String(character.start)}:${String(character.end)}`, character)
+      const sameEnd = retainedByEnd.get(character.end)
+      if (sameEnd === undefined) retainedByEnd.set(character.end, [character])
+      else sameEnd.push(character)
+    }
     this.colorGeneration += 1
 
     // Windowed segmentation: fade only affects the active tail. Windowing to the
@@ -552,7 +558,21 @@ export class LogarithmicFadeController {
       const retained = end <= prefix
         ? retainedBySpan.get(`${String(start)}:${String(end)}`)
         : undefined
-      const born = retained?.born ?? (this.active && appended && start >= previous.length ? now : null)
+      // A re-render can shift a character without changing it: text moved around
+      // it, so its span no longer matches even though it is the same character.
+      // Re-using its birth time keeps the tail from flashing — dropped to solid,
+      // then re-born from transparent — on every such pass; only a genuinely
+      // different character counts as new.
+      let born = retained?.born ?? null
+      if (born === null && end <= previous.length) {
+        for (const candidate of retainedByEnd.get(end) ?? []) {
+          if (previous.slice(candidate.start, candidate.end) === text.slice(start, end)) {
+            born = candidate.born
+            break
+          }
+        }
+      }
+      if (born === null && this.active && appended && start >= previous.length) born = now
       if (born !== null && now - born < FADE_DURATION_MS && segment.segment.trim() !== '') {
         // One binary-searched node span replaces the former O(tail x #nodes)
         // filter; the prefix sums answer "is every part eligible" in O(1).
