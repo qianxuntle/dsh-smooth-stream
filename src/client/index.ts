@@ -282,7 +282,14 @@ export function apply(ctx: ClientContext): void {
   )
 
   ctx.effect(installSmoothInputCursor, 'dsh-smooth-stream: smooth input cursor')
-  ctx.effect(installSmoothMessageSend, 'dsh-smooth-stream: smooth message send')
+  ctx.effect(
+    () => installSmoothMessageSend({
+      enabled: () => settings.getSnapshot().enabled,
+      motionPreference: () => settings.getSnapshot().motionPreference,
+      subscribe: settings.subscribe,
+    }),
+    'dsh-smooth-stream: smooth message send',
+  )
   ctx.effect(installTableHoverStability, 'dsh-smooth-stream: stable table hover geometry')
 
   /**

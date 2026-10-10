@@ -146,6 +146,7 @@ For a local preview, run `pnpm build:repro`, serve the repository with `python3 
 
 - **Enable smooth streaming** (default on): Toggles custom stream rendering and follow. Disabling instantly falls back to built-in Harness rendering.
 - **Auto-expand thinking**: Controls whether reasoning opens automatically while streaming.
+- **Sent-bubble motion**: The first message begins as a wide capsule above the composer, narrows while rising, and opens at its transcript slot; the centered composer glides to the bottom at the same time. In an existing conversation, the measured gap to the composer selects the motion: a nearby bubble contracts in place, while one with room above the composer takes a funnel path. Both visuals scroll with the transcript, avoiding a jump as messages move upward. The visible shape animates only position, rounded clipping, and opacity, avoiding per-frame transcript width changes or flattened corners. DSH retains its colors, background, and message status. The plugin and reduced-motion switches apply. Run `node scripts/probe-dot-message.mjs` for a browser preview and long-transcript frame check.
 - **Collapse finished work** (default on): Folds thoughts and tool steps into a summary line once the turn settles.
 - **Show render diagnostics** (default off): Opens a live HUD on the right side to inspect FPS, character backlog, spring state, and adjust physical parameters in real time.
 

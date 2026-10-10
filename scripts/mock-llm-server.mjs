@@ -8,7 +8,9 @@ const REASONING = Array.from({ length: 6 }, (_, i) =>
 const BODY = Array.from({ length: 14 }, (_, i) =>
   `第${i + 1}段：流式渲染引擎把字符揭示、弹簧动力学与合成器位移解耦成三层，字符揭示按时间比例积分推进，弹簧以恒定参数收敛几何目标，合成器位移负责把每一帧的残差画成连续的视觉运动，从而在换行、断流与收尾三种扰动下都保持视线锚点静止。这一段刻意写得很长，用来触发多次整行折行，检验滚动跟随是否平滑，同时也让收尾阶段有足够的排水量可以观察归位动画的细节表现。`).join('\n\n')
 
-let first = true
+let requestCount = 0
+const quickRequests = Math.max(0, Number(process.env.DSH_MOCK_QUICK_REQUESTS ?? 0))
+const quickRepeat = Math.max(1, Number(process.env.DSH_MOCK_QUICK_REPEAT ?? 180))
 const server = createServer((req, res) => {
   if (req.method === 'POST' && req.url?.includes('/chat/completions')) {
     let body = ''
@@ -24,6 +26,14 @@ const server = createServer((req, res) => {
         id: 'mock', object: 'chat.completion.chunk', created: 0, model: 'mock-stream',
         choices: [{ index: 0, delta: { ...(reasoning ? { reasoning_content: reasoning } : {}), ...(content ? { content } : {}) }, finish_reason: null }],
       })
+      if (requestCount++ < quickRequests) {
+        chunk('这是一段用于测试滚动的历史回复。'.repeat(quickRepeat))
+        write({ id: 'mock', object: 'chat.completion.chunk', created: 0, model: 'mock-stream',
+          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
       let i = 0
       const total = REASONING.length + BODY.length
       const step = 8
@@ -39,7 +49,6 @@ const server = createServer((req, res) => {
         setTimeout(pump, 25)
       }
       pump()
-      first = false
     })
     return
   }

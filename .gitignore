@@ -15,6 +15,7 @@ repro/audit.bundle.js
 repro/audit.bundle.css
 repro/overlap.bundle.js
 repro/overlap.bundle.css
+repro/dot-message.bundle.js
 repro/artifacts/
 .mt-probe.*
 benchmarks/results/
