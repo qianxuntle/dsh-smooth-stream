@@ -62,8 +62,12 @@ function sample(): void {
   const bubble = last?.querySelector<HTMLElement>('.host_bubble')
   const ghost = document.querySelector<HTMLElement>('[data-smooth-funnel-visual]')
   const painted = ghost ?? bubble
-  const clipLeft = ghost === null ? 0 : Number.parseFloat(
-    /^inset\(\s*0(?:px)?\s+0(?:px)?\s+0(?:px)?\s+([\d.]+)px/.exec(getComputedStyle(ghost).clipPath)?.[1] ?? '0')
+  // The capsule clip animates every edge now, so read the left inset out of the
+  // whole `inset(...)` body instead of expecting a single-sided clip.
+  const clipBody = ghost === null ? ''
+    : (getComputedStyle(ghost).clipPath.match(/inset\(([^)]*)\)/)?.[1] ?? '')
+  const clipLeft = Number.parseFloat(clipBody.split(/\s+/)
+    .filter(part => part !== '' && part !== 'round')[3] ?? '0') || 0
   samples.push({
     t: performance.now(),
     count: rows.length,

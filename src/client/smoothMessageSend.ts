@@ -1,22 +1,36 @@
 /**
- * Render a first-send funnel or an in-flow contraction on the compositor.
- * A visual copy keeps the Host's bubble paint while position, rounded clip,
- * and opacity animate without resizing transcript rows on every frame.
- * Existing-chat visuals live inside the scroll flow and move with its rows.
+ * Send the composed message out of the input box and into its bubble.
+ * The capsule starts as the composer's own box and ends as the sent bubble, so
+ * the whole flight is one clip-path animation: the right edge crosses only the
+ * few pixels between the composer and the bubble, the left edge crosses most of
+ * the row, and the bottom lifts the tall input box onto the bubble's line.
+ * Position, rounded clip and opacity stay composited, so the transcript is
+ * never resized per frame. Existing-chat visuals live inside the scroll flow
+ * and move with it.
  */
 
-// Dot's wide capsule collapses during the first part of the trip, then the
-// narrow bubble travels most of the remaining distance before settling.
-const WIDE_HOLD_OFFSET = 0.07
-const SHOULDER_OFFSET = 0.14
-const NECK_OFFSET = 0.27
+// Dot's wide capsule leaves the composer at full width, then contracts as it
+// travels: the waypoints spread that contraction across most of the flight
+// instead of snapping the box shut in the first frames.
+const WIDE_HOLD_OFFSET = 0.18
+const SHOULDER_OFFSET = 0.42
+const NECK_OFFSET = 0.68
 const HOLD_REMAINING_DISTANCE = 0.84
 const SHOULDER_REMAINING_DISTANCE = 0.68
 const NECK_REMAINING_DISTANCE = 0.52
+// Share of the composer-to-bubble width difference still visible at the middle
+// waypoint. Proportional, so a wide composer contracts gradually rather than
+// collapsing onto a fixed cap.
+const SHOULDER_REMAINING_WIDTH = 0.45
+// How much of the composer's extra height is left at each waypoint. The box
+// flattens onto the bubble's line early, so the rest of the trip is the
+// horizontal contraction the effect is about.
+const HEIGHT_HOLD_REMAINING = 0.42
+const HEIGHT_SHOULDER_REMAINING = 0.12
 const REVEAL_OFFSET = 0.86
-const DIRECT_REVEAL_OFFSET = 0.82
-const DIRECT_GAP_PX = 96
-const COMPOSER_GAP = 24
+// Applied to the last waypoint only, so the capsule lands softly. Giving it to
+// every keyframe braked to a near stop at each one instead (the curve ends with
+// a ~0.11 slope and restarts at ~1.84), which read as a stutter mid-flight.
 const FUNNEL_EASING = 'cubic-bezier(0.25, 0.46, 0.45, 0.94)'
 const ECHO_TTL_MS = 5000
 const COMPOSER_DROP_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
@@ -34,8 +48,6 @@ interface PendingEcho {
   motion?: FunnelMotion
 }
 
-type SendMotionMode = 'first-funnel' | 'flow-funnel' | 'flow-direct'
-
 interface FunnelMotion {
   readonly target: HTMLElement
   readonly duration: number
@@ -45,8 +57,9 @@ interface FunnelMotion {
   readonly neckWidth: number
   readonly targetWidth: number
   readonly animation: Animation
+  readonly labelAnimation: Animation
   readonly reveal: Animation
-  readonly textAnimation: Animation
+  readonly textAnimation: Animation | undefined
   stop(): void
   retarget(bubble: HTMLElement, phase: number): FunnelMotion | undefined
 }
@@ -112,22 +125,35 @@ function visualBubble(source: HTMLElement, width: number, height: number): HTMLE
   return ghost
 }
 
-/** Text follows the capsule's left edge without being stretched by its scale. */
-function visualLabel(source: HTMLElement, left: number, top: number, width: number, height: number): HTMLElement {
+/**
+ * The text half of the capsule. The outer box shares the capsule's box and clip;
+ * the inner text is offset by that clip's left inset, so it rides the visible
+ * left edge from the input box to the bubble instead of being cut away while the
+ * capsule contracts, and it is already in place when the native bubble fades in.
+ */
+function visualLabel(
+  source: HTMLElement, left: number, top: number, width: number, height: number, padding: string,
+): HTMLElement {
   const label = document.createElement('span')
   const paint = getComputedStyle(source)
-  label.textContent = source.textContent?.slice(0, 160) ?? ''
   label.setAttribute('data-smooth-funnel-label', '')
   label.setAttribute('aria-hidden', 'true')
   label.setAttribute('inert', '')
+  const text = document.createElement('span')
+  text.setAttribute('data-smooth-funnel-text', '')
+  text.textContent = source.textContent?.slice(0, 160) ?? ''
+  text.style.display = 'inline-block'
+  text.style.padding = padding === '' ? '0' : padding
+  text.style.whiteSpace = 'pre'
+  text.style.willChange = 'transform'
+  label.append(text)
   const style = label.style
   style.position = 'fixed'
   style.left = `${left}px`
   style.top = `${top}px`
-  const padX = (Number.parseFloat(paint.paddingLeft) || 0) + (Number.parseFloat(paint.paddingRight) || 0)
-  const padY = (Number.parseFloat(paint.paddingTop) || 0) + (Number.parseFloat(paint.paddingBottom) || 0)
-  style.width = `${Math.max(0, width - padX)}px`
-  style.height = `${Math.max(0, height - padY)}px`
+  style.width = `${width}px`
+  style.height = `${height}px`
+  style.boxSizing = 'border-box'
   style.overflow = 'hidden'
   style.clipPath = 'inset(0 0 0 0)'
   style.color = paint.color
@@ -143,33 +169,86 @@ function visualLabel(source: HTMLElement, left: number, top: number, width: numb
   return label
 }
 
-function motionFrames(
-  fromWidth: number, shoulderWidth: number, neckWidth: number, targetWidth: number,
-  dx: number, dy: number, phase: number, startWidth: number, cornerRadius: number,
+/**
+ * One clip animation carries the whole flight. The capsule starts as the
+ * composer's box and ends as the sent bubble, so the right edge crosses only
+ * the few pixels between them, the left edge crosses most of the row, and the
+ * bottom lifts the tall input box onto the bubble's line. Both paint and text
+ * share the box, so this single clip also cuts the typed text away.
+ *
+ * The waypoint offsets carry the deceleration profile (16% of the distance by
+ * 7% of the timeline, 52% of it over the last 73%), so the segments between
+ * them stay linear and the capsule keeps moving. Only the last waypoint is
+ * eased, which is what makes it land softly: easing every keyframe braked to a
+ * near stop at each one instead (the curve ends with a ~0.11 slope and restarts
+ * at ~1.84).
+ */
+function funnelFrames(
+  fromWidth: number, fromHeight: number, shoulderWidth: number, neckWidth: number,
+  targetWidth: number, targetHeight: number,
+  dx: number, dy: number, phase: number, startWidth: number, startHeight: number,
+  cornerRadius: number, startOpacity: number,
 ): Keyframe[] {
   const holdOffset = (WIDE_HOLD_OFFSET - phase) / (1 - phase)
   const shoulderOffset = (SHOULDER_OFFSET - phase) / (1 - phase)
   const neckOffset = (NECK_OFFSET - phase) / (1 - phase)
-  const startTransform = `translate3d(${dx}px, ${dy}px, 0)`
-  const clip = (width: number): string => `inset(0 0 0 ${Math.max(0, fromWidth - width)}px round ${cornerRadius}px)`
-  const frames: Keyframe[] = [{
-    transform: startTransform,
-    clipPath: clip(startWidth), opacity: 1, offset: 0, easing: FUNNEL_EASING,
-  }]
-  if (holdOffset > 0 && holdOffset < 1) frames.push({
-    transform: `translate3d(${dx * HOLD_REMAINING_DISTANCE}px, ${dy * HOLD_REMAINING_DISTANCE}px, 0)`,
-    clipPath: clip(fromWidth), opacity: 1, offset: holdOffset, easing: FUNNEL_EASING,
+  const px = (value: number): string => `${Math.round(Math.max(0, value) * 100) / 100}px`
+  // inset(top right bottom left): the right edge never moves, the bottom lifts
+  // the box onto the bubble's line, and the left does the contracting.
+  const clip = (width: number, height: number): string =>
+    `inset(0 0 ${px(fromHeight - height)} ${px(fromWidth - width)} round ${px(cornerRadius)})`
+  const heightAt = (remaining: number): number => targetHeight + remaining * (fromHeight - targetHeight)
+  const start: Keyframe = {
+    transform: `translate3d(${dx}px, ${dy}px, 0)`,
+    clipPath: clip(startWidth, startHeight), opacity: startOpacity, offset: 0,
+  }
+  const frames: Keyframe[] = [start]
+  let approach = start
+  if (holdOffset > 0 && holdOffset < 1) {
+    approach = {
+      transform: `translate3d(${dx * HOLD_REMAINING_DISTANCE}px, ${dy * HOLD_REMAINING_DISTANCE}px, 0)`,
+      clipPath: clip(fromWidth, heightAt(HEIGHT_HOLD_REMAINING)), opacity: startOpacity, offset: holdOffset,
+    }
+    frames.push(approach)
+  }
+  if (shoulderOffset > 0 && shoulderOffset < 1) {
+    approach = {
+      transform: `translate3d(${dx * SHOULDER_REMAINING_DISTANCE}px, ${dy * SHOULDER_REMAINING_DISTANCE}px, 0)`,
+      clipPath: clip(shoulderWidth, heightAt(HEIGHT_SHOULDER_REMAINING)), opacity: startOpacity,
+      offset: shoulderOffset,
+    }
+    frames.push(approach)
+  }
+  if (neckOffset > 0 && neckOffset < 1) {
+    approach = {
+      transform: `translate3d(${dx * NECK_REMAINING_DISTANCE}px, ${dy * NECK_REMAINING_DISTANCE}px, 0)`,
+      clipPath: clip(neckWidth, targetHeight), opacity: startOpacity, offset: neckOffset,
+    }
+    frames.push(approach)
+  }
+  approach.easing = FUNNEL_EASING
+  // Paint and text hold full opacity until the native bubble starts fading in,
+  // so the handoff is a crossfade in place instead of the text blinking out and
+  // being redrawn by the bubble.
+  frames.push({ opacity: startOpacity, offset: REVEAL_OFFSET })
+  frames.push({
+    transform: 'translate3d(0, 0, 0)',
+    clipPath: clip(targetWidth, targetHeight), opacity: 0, offset: 1,
   })
-  if (shoulderOffset > 0 && shoulderOffset < 1) frames.push({
-    transform: `translate3d(${dx * SHOULDER_REMAINING_DISTANCE}px, ${dy * SHOULDER_REMAINING_DISTANCE}px, 0)`,
-    clipPath: clip(shoulderWidth), opacity: 1, offset: shoulderOffset, easing: FUNNEL_EASING,
-  })
-  if (neckOffset > 0 && neckOffset < 1) frames.push({
-    transform: `translate3d(${dx * NECK_REMAINING_DISTANCE}px, ${dy * NECK_REMAINING_DISTANCE}px, 0)`,
-    clipPath: clip(neckWidth), opacity: 1, offset: neckOffset, easing: FUNNEL_EASING,
-  })
-  frames.push({ transform: 'translate3d(0, 0, 0)', clipPath: clip(targetWidth), opacity: 0, offset: 1 })
   return frames
+}
+
+/**
+ * The text rides the visible left edge: same offsets as the capsule, but the
+ * only animated property is the offset that edge travels. It lands on the
+ * bubble's own padding, so the native bubble can take over without a move.
+ */
+function textSlideFrames(frames: Keyframe[]): Keyframe[] {
+  return frames.map(frame => ({
+    offset: frame.offset ?? 0,
+    ...(frame.easing === undefined ? {} : { easing: frame.easing }),
+    transform: `translate3d(${clipLeftInset(String(frame.clipPath ?? ''))}px, 0, 0)`,
+  }))
 }
 
 function revealFrames(phase: number, revealAt = REVEAL_OFFSET): Keyframe[] {
@@ -181,175 +260,116 @@ function revealFrames(phase: number, revealAt = REVEAL_OFFSET): Keyframe[] {
   return frames
 }
 
-function directMotionFrames(
-  fromWidth: number, targetWidth: number, dx: number, dy: number,
-  phase: number, startWidth: number, cornerRadius: number, startOpacity: number,
-): Keyframe[] {
-  const clip = (width: number): string => `inset(0 0 0 ${Math.max(0, fromWidth - width)}px round ${cornerRadius}px)`
-  const settleOffset = (DIRECT_REVEAL_OFFSET - phase) / (1 - phase)
-  const frames: Keyframe[] = [{
-    transform: `translate3d(${dx}px, ${dy}px, 0)`, clipPath: clip(startWidth),
-    opacity: startOpacity, offset: 0, easing: FUNNEL_EASING,
-  }]
-  if (settleOffset > 0 && settleOffset < 1) frames.push({
-    transform: 'translate3d(0, 0, 0)', clipPath: clip(targetWidth),
-    opacity: 1, offset: settleOffset,
-  })
-  frames.push({ transform: 'translate3d(0, 0, 0)', clipPath: clip(targetWidth), opacity: 0, offset: 1 })
-  return frames
+/** Left inset of a clip string such as `inset(0 0 8px 40px round 18px)`. */
+function clipLeftInset(clipPath: string): number {
+  const open = clipPath.indexOf('inset(')
+  if (open === -1) return 0
+  const round = clipPath.indexOf(' round', open)
+  const body = clipPath.slice(open + 'inset('.length, round === -1 ? clipPath.indexOf(')', open) : round)
+  const parts = body.trim().split(/\s+/)
+  if (parts.length < 3) return 0
+  return Number.parseFloat(parts[3] ?? '0') || 0
 }
 
-function directTextFrames(
-  startLeft: number, startTop: number, targetLeft: number, targetTop: number,
-  phase: number, opacity: number, contentWidth: number,
-  finalVisibleWidth: number, startClipRight: number,
-): Keyframe[] {
-  const settleOffset = (DIRECT_REVEAL_OFFSET - phase) / (1 - phase)
-  const endTransform = `translate3d(${targetLeft - startLeft}px, ${targetTop - startTop}px, 0)`
-  const endClip = `inset(0 ${Math.max(0, contentWidth - finalVisibleWidth)}px 0 0)`
-  const frames: Keyframe[] = [{
-    transform: 'translate3d(0, 0, 0)', clipPath: `inset(0 ${startClipRight}px 0 0)`,
-    opacity, offset: 0, easing: FUNNEL_EASING,
-  }]
-  if (settleOffset > 0 && settleOffset < 1) frames.push({
-    transform: endTransform, clipPath: endClip, opacity: 1, offset: settleOffset,
-  })
-  frames.push({ transform: endTransform, clipPath: endClip, opacity: 0, offset: 1 })
-  return frames
-}
-
-function textFrames(
-  startLeft: number, startTop: number,
-  holdLeft: number, holdTop: number, shoulderLeft: number, shoulderTop: number,
-  neckLeft: number, neckTop: number,
-  targetLeft: number, targetTop: number, phase: number, opacity: number,
-  contentWidth: number, shoulderVisibleWidth: number, neckVisibleWidth: number,
-  finalVisibleWidth: number, startClipRight: number,
-): Keyframe[] {
-  const holdOffset = (WIDE_HOLD_OFFSET - phase) / (1 - phase)
-  const shoulderOffset = (SHOULDER_OFFSET - phase) / (1 - phase)
-  const neckOffset = (NECK_OFFSET - phase) / (1 - phase)
-  const revealOffset = (REVEAL_OFFSET - phase) / (1 - phase)
-  const frames: Keyframe[] = [{ transform: 'translate3d(0, 0, 0)', opacity,
-    clipPath: `inset(0 ${startClipRight}px 0 0)`, offset: 0, easing: FUNNEL_EASING }]
-  if (holdOffset > 0 && holdOffset < 1) frames.push({
-    transform: `translate3d(${holdLeft - startLeft}px, ${holdTop - startTop}px, 0)`,
-    opacity: 1, clipPath: 'inset(0 0px 0 0)', offset: holdOffset, easing: FUNNEL_EASING,
-  })
-  if (shoulderOffset > 0 && shoulderOffset < 1) frames.push({
-    transform: `translate3d(${shoulderLeft - startLeft}px, ${shoulderTop - startTop}px, 0)`,
-    opacity: 1, clipPath: `inset(0 ${Math.max(0, contentWidth - shoulderVisibleWidth)}px 0 0)`,
-    offset: shoulderOffset, easing: FUNNEL_EASING,
-  })
-  if (neckOffset > 0 && neckOffset < 1) frames.push({
-    transform: `translate3d(${neckLeft - startLeft}px, ${neckTop - startTop}px, 0)`,
-    opacity: 1, clipPath: `inset(0 ${Math.max(0, contentWidth - neckVisibleWidth)}px 0 0)`,
-    offset: neckOffset, easing: FUNNEL_EASING,
-  })
-  if (revealOffset > 0 && revealOffset < 1) frames.push({ opacity: 1, offset: revealOffset })
-  frames.push({ transform: `translate3d(${targetLeft - startLeft}px, ${targetTop - startTop}px, 0)`,
-    opacity: 0, clipPath: `inset(0 ${Math.max(0, contentWidth - finalVisibleWidth)}px 0 0)`, offset: 1 })
-  return frames
-}
-
-function clippedVisualWidth(ghost: HTMLElement, layoutWidth: number): number {
+/** Visible size of a clipped capsule: its box minus the left and bottom insets. */
+function clipInsets(ghost: HTMLElement): { left: number; bottom: number } {
   const clip = getComputedStyle(ghost).clipPath
-  const left = /^inset\(\s*0(?:px)?\s+0(?:px)?\s+0(?:px)?\s+([\d.]+)px/.exec(clip)?.[1]
-  return Math.max(0, layoutWidth - (Number.parseFloat(left ?? '0') || 0))
+  const open = clip.indexOf('inset(')
+  if (open === -1) return { left: 0, bottom: 0 }
+  const round = clip.indexOf(' round', open)
+  const body = clip.slice(open + 'inset('.length, round === -1 ? clip.indexOf(')', open) : round)
+  const parts = body.trim().split(/\s+/)
+  // A box whose insets are all zero computes to `inset(0px)`.
+  if (parts.length < 3) return { left: 0, bottom: 0 }
+  const px = (value: string | undefined): number => Number.parseFloat(value ?? '0') || 0
+  return { left: px(parts[3]), bottom: px(parts[2]) }
 }
 
-/** One native bubble and one visual; existing chats anchor that visual to the flow. */
+/**
+ * One native bubble and one visual. The visual is the composer's box that
+ * contracts onto the bubble, and it always lives inside the scrolling flow so
+ * the transcript keeps it anchored while the flight is in the air.
+ */
 function startMotion(
   bubble: HTMLElement, row: HTMLElement,
   onDone: (motion: FunnelMotion) => void,
-  continuation?: { ghost: HTMLElement; label: HTMLElement; labelLeft: number; labelTop: number; labelOpacity: number; labelClipRight: number; visualOpacity: number; width: number; right: number; top: number; ms: number; phase: number },
-  mode: SendMotionMode = 'first-funnel',
+  continuation?: { ghost: HTMLElement; label: HTMLElement; width: number; height: number; opacity: number; right: number; top: number; ms: number; phase: number },
   ensureFlowPosition?: (flow: HTMLElement) => void,
 ): FunnelMotion | undefined {
   if (typeof bubble.animate !== 'function' || bubble.textContent?.trim() === '') return undefined
   const target = bubble.getBoundingClientRect()
   const composer = document.querySelector<HTMLElement>('[data-composer-card], [data-composer-input]')
   const origin = composer?.getBoundingClientRect()
-  if (target.width <= 0 || origin === undefined || origin.width <= 0) return undefined
+  if (target.width <= 0 || origin === undefined || origin.width <= 0 || origin.height <= 0) return undefined
   const flow = row.closest<HTMLElement>('[data-chat-flow]')
-  const followFlow = mode !== 'first-funnel'
-  const direct = mode === 'flow-direct'
-  if (followFlow && flow === null) return undefined
-  if (followFlow && flow !== null) ensureFlowPosition?.(flow)
-  const anchor: HTMLElement = followFlow ? flow! : document.body
-  const anchorRect = followFlow ? anchor.getBoundingClientRect() : undefined
+  if (flow === null) return undefined
+  ensureFlowPosition?.(flow)
+  const anchor: HTMLElement = flow
+  const anchorRect = anchor.getBoundingClientRect()
   const rowWidth = row.getBoundingClientRect().width
-  const fromWidth = continuation?.ghost.style.width
-    ? Number.parseFloat(continuation.ghost.style.width)
-    : Math.max(target.width, Math.min(origin.width * 0.52, rowWidth > 0 ? rowWidth * 0.82 : origin.width))
-  if (!Number.isFinite(fromWidth) || fromWidth <= 0) return undefined
+  // The capsule starts as the composer itself: its full width, its full height,
+  // its own place on screen. A transcript narrower than the composer clamps the
+  // start so the flight never begins wider than the row it lands in.
+  const fromWidth = continuation === undefined
+    ? Math.min(origin.width, rowWidth > 0 ? rowWidth : origin.width)
+    : Number.parseFloat(continuation.ghost.style.width) || origin.width
+  const fromHeight = continuation === undefined
+    ? origin.height
+    : Number.parseFloat(continuation.ghost.style.height) || origin.height
+  if (!Number.isFinite(fromWidth) || fromWidth <= 0 || !Number.isFinite(fromHeight) || fromHeight <= 0) {
+    return undefined
+  }
   const neckWidth = Math.max(1, Math.min(target.width - 2, Math.max(56, Math.min(72, target.width * 0.5))))
-  const shoulderWidth = Math.min(fromWidth, Math.max(neckWidth * 2, Math.min(140, target.width * 1.9)))
-  const ghost = continuation?.ghost ?? visualBubble(bubble, fromWidth, target.height)
-  ghost.style.position = followFlow ? 'absolute' : 'fixed'
+  const shoulderWidth = Math.min(fromWidth,
+    neckWidth + SHOULDER_REMAINING_WIDTH * (fromWidth - neckWidth))
+  const ghost = continuation?.ghost ?? visualBubble(bubble, fromWidth, fromHeight)
+  ghost.style.position = 'absolute'
   if (ghost.parentElement !== anchor) anchor.appendChild(ghost)
-  ghost.style.left = `${target.right - fromWidth - (anchorRect?.left ?? 0)}px`
-  ghost.style.top = `${target.top - (anchorRect?.top ?? 0)}px`
-  const dx = continuation === undefined ? (direct ? 0 : origin.right - target.right) : continuation.right - target.right
-  const dy = continuation === undefined && !direct
-    ? origin.top - target.top - target.height - COMPOSER_GAP
-    : (continuation?.top ?? target.top) - target.top
-  const duration = continuation?.ms ?? (direct ? 280 : Math.min(520, Math.max(340, 310 + Math.abs(dy) * 0.42)))
+  // The layout box is the landing box: right edge on the bubble's right, top on
+  // the bubble's top. The clip is what makes the visible box travel.
+  const boxLeft = target.right - fromWidth - anchorRect.left
+  const boxTop = target.top - anchorRect.top
+  ghost.style.left = `${boxLeft}px`
+  ghost.style.top = `${boxTop}px`
+  const dx = continuation === undefined ? origin.right - target.right : continuation.right - target.right
+  const dy = continuation === undefined ? origin.top - target.top : continuation.top - target.top
+  const duration = continuation?.ms ?? Math.min(520, Math.max(340, 310 + Math.abs(dy) * 0.42))
   const phase = continuation?.phase ?? 0
   const startWidth = continuation?.width ?? fromWidth
+  const startHeight = continuation?.height ?? fromHeight
+  const startOpacity = continuation?.opacity ?? 1
   const paint = getComputedStyle(bubble)
   const cornerRadius = Math.max(0, Math.min(target.height / 2,
     Number.parseFloat(paint.borderTopLeftRadius) || target.height / 2))
-  const padLeft = Number.parseFloat(paint.paddingLeft) || 0
-  const padTop = Number.parseFloat(paint.paddingTop) || 0
-  const labelStartLeft = continuation?.labelLeft ?? target.right - fromWidth + dx + padLeft
-  const labelStartTop = continuation?.labelTop ?? target.top + dy + padTop
-  const label = continuation?.label ?? visualLabel(bubble, labelStartLeft, labelStartTop, fromWidth, target.height)
-  label.style.position = followFlow ? 'absolute' : 'fixed'
+  const label = continuation?.label ?? visualLabel(bubble, boxLeft, boxTop, fromWidth, fromHeight, paint.padding)
+  label.style.position = 'absolute'
   if (label.parentElement !== anchor) anchor.appendChild(label)
-  label.style.left = `${labelStartLeft - (anchorRect?.left ?? 0)}px`
-  label.style.top = `${labelStartTop - (anchorRect?.top ?? 0)}px`
-  const holdLeft = target.right + dx * HOLD_REMAINING_DISTANCE - fromWidth + padLeft
-  const holdTop = target.top + dy * HOLD_REMAINING_DISTANCE + padTop
-  const shoulderLeft = target.right + dx * SHOULDER_REMAINING_DISTANCE - shoulderWidth + padLeft
-  const shoulderTop = target.top + dy * SHOULDER_REMAINING_DISTANCE + padTop
-  const neckLeft = target.right + dx * NECK_REMAINING_DISTANCE - neckWidth + padLeft
-  const neckTop = target.top + dy * NECK_REMAINING_DISTANCE + padTop
-  const endLeft = target.right - target.width + padLeft
-  const endTop = target.top + padTop
-  const contentWidth = Number.parseFloat(label.style.width) || 0
-  const padX = padLeft + (Number.parseFloat(paint.paddingRight) || 0)
-  const shoulderVisibleWidth = Math.max(0, shoulderWidth - padX)
-  const neckVisibleWidth = Math.max(0, neckWidth - padX)
-  const finalVisibleWidth = Math.max(0, target.width - padX)
+  label.style.left = `${boxLeft}px`
+  label.style.top = `${boxTop}px`
+  label.style.width = `${fromWidth}px`
+  label.style.height = `${fromHeight}px`
   let active = true
-  const animation = ghost.animate(direct
-    ? directMotionFrames(fromWidth, target.width, dx, dy, phase, startWidth, cornerRadius,
-      continuation?.visualOpacity ?? 1)
-    : motionFrames(fromWidth, shoulderWidth, neckWidth, target.width,
-      dx, dy, phase, startWidth, cornerRadius),
+  const frames = funnelFrames(fromWidth, fromHeight, shoulderWidth, neckWidth,
+    target.width, target.height, dx, dy, phase, startWidth, startHeight, cornerRadius, startOpacity)
+  // Paint and text share one clip; the text additionally slides with the visible
+  // left edge so it is never cut away while the capsule contracts.
+  const animation = ghost.animate(frames, { duration, easing: 'linear', fill: 'forwards' })
+  const labelAnimation = label.animate(frames, { duration, easing: 'linear', fill: 'forwards' })
+  const textNode = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')
+  const textAnimation = textNode?.animate(textSlideFrames(frames),
     { duration, easing: 'linear', fill: 'forwards' })
-  const textAnimation = label.animate(direct
-    ? directTextFrames(labelStartLeft, labelStartTop, endLeft, endTop, phase,
-      continuation?.labelOpacity ?? 1, contentWidth, finalVisibleWidth,
-      continuation?.labelClipRight ?? 0)
-    : textFrames(labelStartLeft, labelStartTop,
-      holdLeft, holdTop, shoulderLeft, shoulderTop, neckLeft, neckTop,
-      endLeft, endTop, phase, continuation?.labelOpacity ?? 1,
-      contentWidth, shoulderVisibleWidth, neckVisibleWidth, finalVisibleWidth,
-      continuation?.labelClipRight ?? 0),
-    { duration, easing: 'linear', fill: 'forwards' })
-  const reveal = bubble.animate(revealFrames(phase, direct ? DIRECT_REVEAL_OFFSET : REVEAL_OFFSET),
+  const reveal = bubble.animate(revealFrames(phase, REVEAL_OFFSET),
     { duration, easing: 'linear', fill: 'forwards' })
   const motion: FunnelMotion = {
     target: bubble, duration, ghost, label, fromWidth, neckWidth, targetWidth: target.width,
-    animation, reveal, textAnimation,
+    animation, labelAnimation, reveal, textAnimation,
     stop() {
       if (!active) return
       active = false
       animation.cancel()
+      labelAnimation.cancel()
+      textAnimation?.cancel()
       reveal.cancel()
-      textAnimation.cancel()
       ghost.remove()
       label.remove()
       onDone(motion)
@@ -357,25 +377,23 @@ function startMotion(
     retarget(next, progress) {
       if (!active || !next.isConnected) return undefined
       const visual = ghost.getBoundingClientRect()
-      const visualWidth = clippedVisualWidth(ghost, fromWidth)
+      const insets = clipInsets(ghost)
       const visualOpacity = Number.parseFloat(getComputedStyle(ghost).opacity) || 0
-      const textVisual = label.getBoundingClientRect()
-      const labelPaint = getComputedStyle(label)
-      const labelOpacity = Number.parseFloat(labelPaint.opacity) || 0
-      const labelClipRight = Number.parseFloat(/inset\(\s*[\d.]+px\s+([\d.]+)px/.exec(labelPaint.clipPath)?.[1] ?? '0')
       const remaining = Math.max(1, duration * (1 - progress))
       active = false
       animation.cancel()
+      labelAnimation.cancel()
+      textAnimation?.cancel()
       reveal.cancel()
-      textAnimation.cancel()
       onDone(motion)
       const nextRow = next.closest<HTMLElement>(ROW_SELECTOR) ?? row
       const replacement = startMotion(next, nextRow, onDone, {
-        ghost, label, labelLeft: textVisual.left, labelTop: textVisual.top, labelOpacity,
-        labelClipRight, visualOpacity,
-        width: visualWidth, right: visual.right, top: visual.top,
+        ghost, label, opacity: visualOpacity,
+        width: Math.max(0, fromWidth - insets.left),
+        height: Math.max(0, fromHeight - insets.bottom),
+        right: visual.right, top: visual.top,
         ms: remaining, phase: progress,
-      }, mode, ensureFlowPosition)
+      }, ensureFlowPosition)
       if (replacement === undefined) {
         ghost.remove()
         label.remove()
@@ -427,15 +445,6 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     positionedFlows.set(flow, flow.style.position)
     flow.style.position = 'relative'
   }
-  const modeForRow = (flow: HTMLElement, row: HTMLElement, bubble: HTMLElement): SendMotionMode => {
-    const existing = Date.now() - submittedAt < 1000 ? existingAtSubmit
-      : [...flow.querySelectorAll<HTMLElement>(ROW_SELECTOR)].some(candidate => candidate !== row)
-    if (!existing) return 'first-funnel'
-    const composer = document.querySelector<HTMLElement>('[data-composer-card], [data-composer-input]')
-    const gap = (composer?.getBoundingClientRect().top ?? 0) - bubble.getBoundingClientRect().bottom
-    return gap > DIRECT_GAP_PX ? 'flow-funnel' : 'flow-direct'
-  }
-
   const sampleComposerDrop = (): void => {
     composerDropFrame = undefined
     const pending = composerDrop
@@ -523,7 +532,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         queue.push(echo)
         echoes.set(flow, queue)
         if (bubble !== undefined && allowed()) register(startMotion(bubble, row, done,
-          undefined, modeForRow(flow, row, bubble), ensureFlowPosition), echo)
+          undefined, ensureFlowPosition), echo)
         continue
       }
 
@@ -540,7 +549,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         continue
       }
       if (bubble !== undefined && flows.has(flow) && Date.now() - submittedAt < 1000 && allowed()) {
-        register(startMotion(bubble, row, done, undefined, modeForRow(flow, row, bubble), ensureFlowPosition))
+        register(startMotion(bubble, row, done, undefined, ensureFlowPosition))
       }
     }
     for (const flow of newFlows) flows.add(flow)

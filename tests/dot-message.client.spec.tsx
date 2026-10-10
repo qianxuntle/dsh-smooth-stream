@@ -1,13 +1,26 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installSmoothMessageSend } from '../src/client/smoothMessageSend.ts'
 
-const calls: Array<{ element: Element; frames: Array<{ width?: string; transform?: string; clipPath?: string; opacity?: number; offset?: number }> }> = []
+const calls: Array<{
+  element: Element
+  options?: KeyframeAnimationOptions
+  frames: Array<{ width?: string; transform?: string; clipPath?: string; opacity?: number; offset?: number; easing?: string }>
+}> = []
+const FUNNEL_TIMING = 'linear'
 let cancellations = 0
 let dispose: (() => void) | undefined
 
-function box(width: number, left = 0, top = 100): DOMRect {
-  return { width, height: 36, left, right: left + width, top, bottom: top + 36, x: left, y: top,
+function box(width: number, left = 0, top = 100, height = 36): DOMRect {
+  return { width, height, left, right: left + width, top, bottom: top + height, x: left, y: top,
     toJSON: () => ({}) } as DOMRect
+}
+
+/** Left and bottom insets of a capsule clip such as `inset(0 8px 0 40px round 18px)`. */
+function insets(clipPath?: string): { left: number; bottom: number } {
+  const body = (clipPath ?? '').replace(/^inset\(/, '').replace(/\)$/, '').split(/\s+round\s+/)[0] ?? ''
+  const parts = body.trim().split(/\s+/)
+  const px = (value: string | undefined): number => Number.parseFloat(value ?? '0') || 0
+  return { left: px(parts[3]), bottom: px(parts[2]) }
 }
 
 function scene(): {
@@ -15,11 +28,11 @@ function scene(): {
   add(kind: 'echo' | 'user' | 'steering-echo' | 'steering', text?: string, attachmentOnly?: boolean): Promise<HTMLElement>
 } {
   document.body.innerHTML = '<div data-conversation-scroll><div data-chat-flow></div></div><div data-composer-card><textarea data-composer-input></textarea></div>'
-  document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect = () => box(736, 70, 300)
+  document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect = () => box(736, 70, 300, 60)
   const flow = document.querySelector<HTMLElement>('[data-chat-flow]')!
   flow.getBoundingClientRect = () => box(700, 70, 100)
-  Element.prototype.animate = function (frames): Animation {
-    calls.push({ element: this, frames: frames as Array<{ width?: string; transform?: string }> })
+  Element.prototype.animate = function (frames, options): Animation {
+    calls.push({ element: this, options: options as KeyframeAnimationOptions, frames: frames as Array<{ width?: string; transform?: string }> })
     return { cancel() { cancellations += 1 }, addEventListener() {} } as unknown as Animation
   }
   dispose = installSmoothMessageSend()
@@ -104,29 +117,49 @@ describe('native sent-bubble contraction', () => {
     const rig = scene()
     const echo = await rig.add('echo')
     const bubble = echo.querySelector<HTMLElement>('.host_bubble')!
-    expect(calls).toHaveLength(3)
+    expect(calls).toHaveLength(4)
     const visual = document.querySelector<HTMLElement>('[data-smooth-funnel-visual]')!
     const label = document.querySelector<HTMLElement>('[data-smooth-funnel-label]')!
     expect(calls[0]?.element).toBe(visual)
     expect(calls[1]?.element).toBe(label)
-    expect(calls[2]?.element).toBe(bubble)
-    expect(Number.parseFloat(visual.style.width)).toBeGreaterThan(300)
+    const text = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')
+    expect(calls[2]?.element).toBe(text)
+    expect(calls[3]?.element).toBe(bubble)
+    // The text rides the capsule's visible left edge: it starts unoffset at the
+    // input box's own padding and ends on the bubble's, so the native bubble can
+    // take over without the text being redrawn into place.
+    expect(calls[2]?.frames[0]?.transform).toBe('translate3d(0px, 0, 0)')
+    expect(calls[2]?.frames.at(-1)?.transform).toBe('translate3d(640px, 0, 0)')
+    // The capsule starts as the composer's own box: its width (clamped to the
+    // transcript row) and its height, not the bubble's.
+    expect(Number.parseFloat(visual.style.width)).toBeCloseTo(700, 1)
+    expect(Number.parseFloat(visual.style.height)).toBeCloseTo(60, 1)
     expect(visual.textContent).toBe('')
     expect(label.textContent).toBe('你好')
-    expect(calls[0]?.frames[1]?.offset).toBe(0.07)
-    expect(calls[0]?.frames[1]?.transform).toBe('translate3d(30.24px, 100.8px, 0)')
-    const shoulder = calls[0]?.frames.find(frame => frame.offset === 0.14)
+    expect(calls[0]?.frames[1]?.offset).toBe(0.18)
+    expect(calls[0]?.frames[1]?.transform).toBe('translate3d(30.24px, 151.2px, 0)')
+    const shoulder = calls[0]?.frames.find(frame => frame.offset === 0.42)
     expect(shoulder?.transform).toContain('translate3d(24.48px,')
-    const neck = calls[0]?.frames.find(frame => frame.offset === 0.27)
+    const neck = calls[0]?.frames.find(frame => frame.offset === 0.68)
     expect(neck?.transform).toContain('translate3d(18.72px,')
     const width = (frame: typeof neck): number => Number.parseFloat(visual.style.width)
-      - Number(/inset\(0 0 0 ([\d.]+)px/.exec(frame?.clipPath ?? '')?.[1])
-    expect(width(shoulder)).toBeCloseTo(114, 1)
+      - insets(frame?.clipPath).left
+    // The middle waypoint keeps 45% of the composer-to-bubble difference, so a
+    // wide composer contracts across the flight instead of snapping shut.
+    expect(width(shoulder)).toBeCloseTo(345.8, 1)
     expect(width(neck)).toBeCloseTo(56, 1)
     expect(neck?.clipPath).toContain('round 18px')
-    expect(calls[1]?.frames.find(frame => frame.offset === 0.27)?.opacity).toBe(1)
-    expect(calls[2]?.frames.find(frame => frame.offset === 0.86)?.opacity).toBe(0)
-    expect(calls[0]?.frames[0]?.transform).toBe('translate3d(36px, 120px, 0)')
+    // The tall input box flattens onto the bubble's line before it arrives.
+    expect(insets(calls[0]?.frames[0]?.clipPath).bottom).toBeCloseTo(0, 1)
+    expect(insets(calls[0]?.frames[1]?.clipPath).bottom).toBeCloseTo(13.92, 1)
+    expect(insets(shoulder?.clipPath).bottom).toBeCloseTo(21.12, 1)
+    expect(insets(neck?.clipPath).bottom).toBeCloseTo(24, 1)
+    // The right edge only travels the composer-to-bubble gap, so the contraction
+    // is almost entirely on the left, which is the effect being asked for.
+    expect(insets(neck?.clipPath).left).toBeGreaterThan(600)
+    expect(calls[1]?.frames.find(frame => frame.offset === 0.68)?.opacity).toBe(1)
+    expect(calls[3]?.frames.find(frame => frame.offset === 0.86)?.opacity).toBe(0)
+    expect(calls[0]?.frames[0]?.transform).toBe('translate3d(36px, 180px, 0)')
     expect(calls[0]?.frames.at(-1)?.transform).toContain('translate3d(0, 0, 0)')
     expect(calls.every(call => call.frames.every(frame => frame.width === undefined))).toBe(true)
     expect(echo.querySelector('[data-message-attachments]')).not.toBeNull()
@@ -134,9 +167,25 @@ describe('native sent-bubble contraction', () => {
     expect(document.querySelector('#dsh-smooth-stream-dot-message')).toBeNull()
   })
 
-  it('contracts in place with an existing conversation and keeps the visual inside its scrolling flow', async () => {
+  it('eases only the final approach so the capsule never brakes mid-flight', async () => {
     const rig = scene()
-    document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect = () => box(736, 70, 210)
+    await rig.add('echo')
+    expect(calls).toHaveLength(4)
+    // Every keyframe used to carry the funnel curve. That curve ends with a
+    // ~0.11 slope and restarts at ~1.84, so all four waypoints braked the
+    // capsule to a near stop and the next segment re-accelerated. Only the last
+    // waypoint keeps the easing now: the segments before it stay linear so the
+    // capsule keeps moving, and the arrival still eases into place.
+    const easedOffsets = (call: typeof calls[number]): Array<number | undefined> =>
+      call.frames.filter(frame => frame.easing !== undefined).map(frame => frame.offset)
+    expect(easedOffsets(calls[0]!)).toEqual([0.68])
+    expect(easedOffsets(calls[1]!)).toEqual([0.68])
+    expect(calls.every(call => call.options?.easing === FUNNEL_TIMING)).toBe(true)
+  })
+
+  it('still starts from the composer in an existing conversation and keeps the visual inside its scrolling flow', async () => {
+    const rig = scene()
+    document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect = () => box(736, 70, 210, 60)
     await rig.add('user', '较早的消息')
     const echo = await rig.add('echo', '新的消息')
     const visual = document.querySelector<HTMLElement>('[data-smooth-funnel-visual]')!
@@ -146,12 +195,17 @@ describe('native sent-bubble contraction', () => {
     expect(visual.style.position).toBe('absolute')
     expect(rig.flow.style.position).toBe('relative')
     const frames = calls.find(call => call.element === visual)?.frames ?? []
-    expect(frames.map(frame => frame.offset)).toEqual([0, 0.82, 1])
-    expect(frames.every(frame => frame.transform === 'translate3d(0px, 0px, 0)' || frame.transform === 'translate3d(0, 0, 0)')).toBe(true)
+    // The same funnel runs here: the flight begins at the composer's box even
+    // though the transcript already has rows, because that is the effect.
+    expect(frames.map(frame => frame.offset)).toEqual([0, 0.18, 0.42, 0.68, 0.86, 1])
+    expect(frames.filter(frame => frame.easing !== undefined).map(frame => frame.offset)).toEqual([0.68])
+    expect(frames[0]?.transform).toBe('translate3d(36px, 90px, 0)')
     const visibleWidth = (clipPath?: string): number => Number.parseFloat(visual.style.width)
-      - Number(/inset\(0 0 0 ([\d.]+)px/.exec(clipPath ?? '')?.[1])
-    expect(visibleWidth(frames[0]?.clipPath)).toBeGreaterThan(300)
-    expect(visibleWidth(frames[1]?.clipPath)).toBeCloseTo(60, 1)
+      - insets(clipPath).left
+    expect(visibleWidth(frames[0]?.clipPath)).toBeCloseTo(700, 1)
+    expect(insets(frames[0]?.clipPath).bottom).toBeCloseTo(0, 1)
+    expect(visibleWidth(frames.at(-1)?.clipPath)).toBeCloseTo(60, 1)
+    expect(insets(frames.at(-1)?.clipPath).bottom).toBeCloseTo(24, 1)
     echo.remove()
     await rig.add('user', '新的消息')
     expect(document.querySelectorAll('[data-smooth-funnel-visual]')).toHaveLength(1)
@@ -166,11 +220,12 @@ describe('native sent-bubble contraction', () => {
     expect(visual.parentElement).toBe(rig.flow)
     expect(visual.style.position).toBe('absolute')
     const frames = calls.find(call => call.element === visual)?.frames ?? []
-    expect(frames.map(frame => frame.offset)).toEqual([0, 0.07, 0.14, 0.27, 1])
-    expect(frames[0]?.transform).toBe('translate3d(36px, 120px, 0)')
-    const neck = frames.find(frame => frame.offset === 0.27)
-    const neckWidth = Number.parseFloat(visual.style.width)
-      - Number(/inset\(0 0 0 ([\d.]+)px/.exec(neck?.clipPath ?? '')?.[1])
+    expect(frames.map(frame => frame.offset)).toEqual([0, 0.18, 0.42, 0.68, 0.86, 1])
+    // Start transform is the composer's own top edge (300) minus the bubble's
+    // (120): the capsule begins where the input box is, not above it.
+    expect(frames[0]?.transform).toBe('translate3d(36px, 180px, 0)')
+    const neck = frames.find(frame => frame.offset === 0.68)
+    const neckWidth = Number.parseFloat(visual.style.width) - insets(neck?.clipPath).left
     expect(neckWidth).toBeCloseTo(56, 1)
   })
 
@@ -187,17 +242,17 @@ describe('native sent-bubble contraction', () => {
   it('uses the same funnel for a steering message during an active reply', async () => {
     const rig = scene()
     const echo = await rig.add('steering-echo', 'continue')
-    expect(calls).toHaveLength(3)
-    expect(calls[0]?.frames.find(frame => frame.offset === 0.27)?.clipPath).toContain('round 18px')
+    expect(calls).toHaveLength(4)
+    expect(calls[0]?.frames.find(frame => frame.offset === 0.68)?.clipPath).toContain('round 18px')
     echo.remove()
     await rig.add('steering', 'continue')
-    expect(calls).toHaveLength(6)
+    expect(calls).toHaveLength(8)
   })
 
   it('stops an abandoned local echo without a durable replacement', async () => {
     const rig = scene()
     const echo = await rig.add('echo')
-    expect(calls).toHaveLength(3)
+    expect(calls).toHaveLength(4)
     echo.remove()
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(cancellations).toBeGreaterThan(0)
@@ -252,13 +307,13 @@ describe('native sent-bubble contraction', () => {
       subscribe: listener => { changed = listener; return () => { changed = undefined } },
     })
     await rig.add('echo', 'again')
-    expect(calls).toHaveLength(3)
+    expect(calls).toHaveLength(4)
     active = false
     changed?.()
     expect(cancellations).toBeGreaterThan(0)
     // Disabling also prevents any later sends from starting a contraction.
     await rig.add('echo', 'off')
-    expect(calls).toHaveLength(3)
+    expect(calls).toHaveLength(4)
   })
 
 })

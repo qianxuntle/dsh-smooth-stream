@@ -18,6 +18,23 @@ await build({ entryPoints: [join(root, 'repro/dot-message.ts')], bundle: true,
   format: 'esm', platform: 'browser', target: 'chrome120',
   outfile: join(root, 'repro/dot-message.bundle.js'), logLevel: 'warning' })
 const mime = { '.html': 'text/html', '.js': 'text/javascript' }
+
+/**
+ * Frame-to-frame movement left over at the echo -> real handoff, after the
+ * transcript scroll and any flow translate are accounted for. The capsule is in
+ * flight when the swap happens, so a real jump is what stands out against the
+ * median motion of the surrounding frames, not against a stationary flow.
+ */
+function swapJump(samples) {
+  const index = samples.findIndex((sample, i) => i > 0 && sample.kind === 'user' && samples[i - 1]?.kind === 'echo')
+  if (index < 1) return { index: -1, jump: null, median: 0 }
+  const residual = (sample, previous) => Math.max(0, Math.abs((sample.top ?? 0) - (previous.top ?? 0))
+    - Math.abs((sample.scrollTop ?? 0) - (previous.scrollTop ?? 0))
+    - Math.abs((sample.flowTop ?? 0) - (previous.flowTop ?? 0)))
+  const motion = samples.slice(1).map((sample, i) => residual(sample, samples[i])).sort((a, b) => a - b)
+  return { index, jump: residual(samples[index], samples[index - 1]),
+    median: motion.length === 0 ? 0 : motion[Math.floor(motion.length / 2)] }
+}
 const server = createServer((request, response) => {
   try {
     const pathname = new URL(request.url ?? '/', 'http://localhost').pathname
@@ -95,7 +112,11 @@ try {
   const widths = inFlight.map(item => item.width).filter(value => value !== null)
   if (!(widths[0] > result.finalWidth * 3)) issues.push('the wide capsule did not contract')
   const minimumWidth = Math.min(...sentBubble.map(item => item.width).filter(width => width !== null))
-  if (!(minimumWidth >= result.finalWidth - 2)) issues.push('existing conversation pinched narrower than the finished bubble')
+  // The capsule leaves the composer as a wide box and pinches just under the
+  // bubble before it opens again, in existing conversations too: the flight now
+  // starts at the input box everywhere, so the same contraction is expected.
+  if (!(minimumWidth < result.finalWidth - 2)) issues.push('existing conversation never pinched narrower than the finished bubble')
+  if (!(widths[0] > minimumWidth * 2.5)) issues.push('existing conversation did not contract from the composer width')
   const echoStackWidths = sentBubble.filter(item => item.kind === 'echo' && item.animations > 0)
     .map(item => item.stackWidth).filter(width => width !== null)
   if (echoStackWidths.length > 3 && Math.max(...echoStackWidths) - Math.min(...echoStackWidths) > 2) {
@@ -142,9 +163,9 @@ try {
   const replacementIndex = quickSamples.findIndex((sample, index) => index > 0 && sample.kind === 'user' && quickSamples[index - 1]?.kind === 'echo')
   const beforeAck = quickSamples[replacementIndex - 1]
   const afterAck = quickSamples[replacementIndex]
-  if (replacementIndex < 1 || beforeAck.top === null || afterAck.top === null
-    || Math.abs((afterAck.top - beforeAck.top) - (afterAck.flowTop - beforeAck.flowTop)) > 15) {
-    issues.push('acknowledgement moved the bubble separately from its scrolling flow')
+  const ackJump = swapJump(quickSamples)
+  if (ackJump.index < 1 || ackJump.jump === null || ackJump.jump > ackJump.median * 3 + 20) {
+    issues.push('acknowledgement jumped the funnel away from its scrolling flow')
   }
   const ackElapsed = afterAck && beforeAck ? afterAck.t - beforeAck.t : 0
   if (beforeAck?.width === null || afterAck?.width === null
@@ -157,11 +178,10 @@ try {
   await page.locator('#send').click()
   await page.waitForTimeout(300)
   const sameTurn = await page.evaluate(() => window.__dot.samples.filter(sample => sample.count === 2))
-  const sameTurnIndex = sameTurn.findIndex((sample, index) => index > 0 && sample.kind === 'user' && sameTurn[index - 1]?.kind === 'echo')
-  const sameTurnTopChange = sameTurnIndex < 1 ? null : sameTurn[sameTurnIndex].top - sameTurn[sameTurnIndex - 1].top
-  const sameTurnFlowChange = sameTurnIndex < 1 ? null : sameTurn[sameTurnIndex].flowTop - sameTurn[sameTurnIndex - 1].flowTop
-  if (sameTurnTopChange === null || sameTurnFlowChange === null || Math.abs(sameTurnTopChange - sameTurnFlowChange) > 15) {
-    issues.push('same-turn layout change moved the bubble separately from its flow')
+  const sameTurnJump = swapJump(sameTurn)
+  if (sameTurnJump.index < 1 || sameTurnJump.jump === null
+    || sameTurnJump.jump > sameTurnJump.median * 3 + 20) {
+    issues.push('same-turn layout change jumped the funnel away from its flow')
   }
   await page.goto(`http://127.0.0.1:${server.address().port}/dot-message.html?ackMs=40&removeComposerAtAck=1`)
   await page.waitForFunction(() => window.__dot?.ready)
@@ -234,7 +254,7 @@ try {
     artifacts: ['dot-before.png', 'dot-wide-capsule.png', 'dot-entering.png', 'dot-sent.png', 'dot-after-reply.png'], preview,
     fastAckFrames: quick.length, ackTopChange: afterAck && beforeAck ? afterAck.top - beforeAck.top : null,
     ackWidthChange: afterAck && beforeAck ? afterAck.width - beforeAck.width : null,
-    sameTurnTopChange,
+    sameTurnJump: sameTurnJump.jump, ackJump: ackJump.jump, medianFrameMotion: ackJump.median,
     longTranscriptFrames: stressFrames.length, p95FrameMs, firstSend, directAnchored, compositorOnly,
     failedRetargetVisuals, labelBounds,
     issues }, null, 2))
