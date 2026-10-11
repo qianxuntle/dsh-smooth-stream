@@ -17,6 +17,10 @@ const CSS = [
   '[data-composer-card] textarea:focus::placeholder,[data-question-key] input[type=text]:focus::placeholder{opacity:.4}',
   '@keyframes dshCursorBlink{0%,100%{opacity:1}50%{opacity:0}}',
   '.dsh-gcursor{position:fixed;pointer-events:none;width:2px;background:var(--dsw-alias-brand-primary);border-radius:1px;z-index:999;height:1.2em;animation:dshCursorBlink 1s step-end infinite;transition:left .06s linear,top .03s linear;will-change:left,top}',
+  // The transition smooths the caret between characters. While it is being
+  // carried along by a composer that is moving it would trail that movement by a
+  // frame or two, so tracking turns it off and puts the caret back afterwards.
+  '.dsh-gcursor.dsh-tracking{transition:none}',
   '.dsh-gcursor.dsh-active{animation:none!important;opacity:1!important}',
   '.dsh-gcursor.dsh-hidden{animation:none!important;opacity:0!important}',
 ].join('\n')
@@ -52,9 +56,16 @@ export function installSmoothInputCursor(): () => void {
   let cursor: HTMLDivElement | undefined
   let activeTarget: CursorTarget | undefined
   let frame = 0
+  let followFrame = 0
   let idleTimer: ReturnType<typeof setTimeout> | undefined
+  let trackingTimer: ReturnType<typeof setTimeout> | undefined
   let driftTimer: ReturnType<typeof setInterval> | undefined
   let lastSignature: string | undefined
+  // The target's box the caret is currently drawn against, so a composer that
+  // moves without an event can be followed by its delta instead of re-measured.
+  let lastBox: { left: number; top: number } | undefined
+  let trackedX = 0
+  let trackedY = 0
 
   const getCursor = (): HTMLDivElement => {
     if (!cursor) {
@@ -143,6 +154,11 @@ export function installSmoothInputCursor(): () => void {
     return `${target.textContent?.length ?? 0}:${selection?.anchorOffset ?? 0}:${selection?.focusOffset ?? 0}`
   }
 
+  const boxOf = (target: CursorTarget): { left: number; top: number } => {
+    const rect = target.getBoundingClientRect()
+    return { left: rect.left, top: rect.top }
+  }
+
   const updateCursor = (): void => {
     if (!activeTarget) return
     lastSignature = signatureOf(activeTarget)
@@ -150,6 +166,7 @@ export function installSmoothInputCursor(): () => void {
     if (!activeTarget.isConnected || document.activeElement !== activeTarget || !activeTarget.matches(':focus')) {
       caret.classList.add('dsh-hidden')
       activeTarget = undefined
+      lastBox = undefined
       return
     }
     const position = calculatePosition(activeTarget)
@@ -169,11 +186,79 @@ export function installSmoothInputCursor(): () => void {
     caret.style.top = `${position.y}px`
     caret.style.height = `${position.height}px`
     caret.classList.remove('dsh-hidden')
+    // A fresh measure is absolute, so any carried offset from earlier movement
+    // is folded back into it here rather than left to accumulate on top.
+    lastBox = boxOf(activeTarget)
+    trackedX = 0
+    trackedY = 0
+    caret.style.transform = ''
+  }
+
+/**
+ * Carry the caret with a composer that moves for a reason no event announces.
+ *
+ * The caret is a fixed overlay, so it only moves when something measures it.
+ * Dropping the composer to the bottom of a new conversation is a transform on
+ * the card, which fires no input, key, selection or scroll event — so the caret
+ * stayed where the composer used to be and finished the drop stranded in
+ * mid-air, hundreds of pixels above its own input box.
+ *
+ * The caret's offset inside the box only changes when the text does, so a moved
+ * box is followed by its delta: one rect read and one composited transform, with
+ * no re-measure and none of the mirror layout a measure costs.
+ */
+const followTarget = (): void => {
+    const target = activeTarget
+    if (target === undefined) {
+      followFrame = 0
+      lastBox = undefined
+      return
+    }
+    followFrame = requestAnimationFrame(followTarget)
+    const caret = cursor
+    if (caret === undefined || caret.classList.contains('dsh-hidden')) {
+      lastBox = undefined
+      return
+    }
+    const box = boxOf(target)
+    const previous = lastBox
+    lastBox = box
+    if (previous === undefined) return
+    // Accumulated rather than per frame: the tail of an eased movement travels
+    // less than a sub-pixel per frame, and dropping those deltas left the caret a
+    // few pixels short of where the composer came to rest.
+    trackedX = Math.round((trackedX + box.left - previous.left) * 10) / 10
+    trackedY = Math.round((trackedY + box.top - previous.top) * 10) / 10
+    // The text changed too, so the caret's offset inside the box moved with it and
+    // has to be measured rather than carried.
+    if (signatureOf(target) !== lastSignature) {
+      updateCursor()
+      return
+    }
+    if (trackedX === 0 && trackedY === 0) return
+    caret.classList.add('dsh-tracking')
+    caret.style.transform = `translate3d(${trackedX}px, ${trackedY}px, 0)`
+    if (trackingTimer !== undefined) clearTimeout(trackingTimer)
+    trackingTimer = setTimeout(() => caret.classList.remove('dsh-tracking'), 120)
+  }
+
+  const startFollow = (): void => {
+    if (followFrame !== 0) return
+    followFrame = requestAnimationFrame(followTarget)
+  }
+
+  const stopFollow = (): void => {
+    if (followFrame !== 0) cancelAnimationFrame(followFrame)
+    followFrame = 0
+    lastBox = undefined
   }
 
   const scheduleUpdate = (): void => {
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(updateCursor)
+    // Movement with no event of its own is only visible if something is watching
+    // for it, and the composer is the one thing that moves on its own here.
+    startFollow()
     const caret = getCursor()
     caret.classList.add('dsh-active')
     if (idleTimer !== undefined) clearTimeout(idleTimer)
@@ -206,6 +291,7 @@ export function installSmoothInputCursor(): () => void {
     caret.classList.remove('dsh-active')
     caret.classList.add('dsh-hidden')
     activeTarget = undefined
+    stopFollow()
   }
   const onViewportMove = (): void => {
     if (activeTarget) scheduleUpdate()
@@ -242,7 +328,9 @@ export function installSmoothInputCursor(): () => void {
       document.removeEventListener('selectionchange', onSelectionChange)
       window.removeEventListener('resize', onViewportMove)
       cancelAnimationFrame(frame)
+      stopFollow()
       if (idleTimer !== undefined) clearTimeout(idleTimer)
+      if (trackingTimer !== undefined) clearTimeout(trackingTimer)
       if (driftTimer !== undefined) clearInterval(driftTimer)
       cursor?.remove()
       style.remove()

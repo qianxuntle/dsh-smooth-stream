@@ -25,7 +25,7 @@ function insets(clipPath?: string): { left: number; bottom: number } {
 
 function scene(): {
   flow: HTMLElement
-  add(kind: 'echo' | 'user' | 'steering-echo' | 'steering', text?: string, attachmentOnly?: boolean, bubbleWidth?: number): Promise<HTMLElement>
+  add(kind: 'echo' | 'user' | 'steering-echo' | 'steering', text?: string, attachmentOnly?: boolean, bubbleWidth?: number, bubbleHeight?: number): Promise<HTMLElement>
 } {
   document.body.innerHTML = '<div data-conversation-scroll><div data-chat-flow></div></div><div data-composer-card><textarea data-composer-input></textarea></div>'
   document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect = () => box(736, 70, 300, 60)
@@ -38,7 +38,7 @@ function scene(): {
   dispose = installSmoothMessageSend()
   return {
     flow,
-    async add(kind, text = '你好', attachmentOnly = false, bubbleWidth = 60) {
+    async add(kind, text = '你好', attachmentOnly = false, bubbleWidth = 60, bubbleHeight = 36) {
       const row = document.createElement('div')
       if (kind === 'echo' || kind === 'steering-echo') {
         row.setAttribute('data-submission-echo', '')
@@ -49,7 +49,9 @@ function scene(): {
       const bubble = row.querySelector<HTMLElement>('.host_bubble')
       // The bubble's right edge is pinned at 770; its left edge moves with the
       // width, so a wide bubble sits inside the 700px row the way a real one does.
-      if (bubble !== null) bubble.getBoundingClientRect = () => box(bubbleWidth, 770 - bubbleWidth, 120)
+      if (bubble !== null) {
+        bubble.getBoundingClientRect = () => box(bubbleWidth, 770 - bubbleWidth, 120, bubbleHeight)
+      }
       flow.appendChild(row)
       await new Promise(resolve => setTimeout(resolve, 0))
       return row
@@ -184,6 +186,100 @@ describe('native sent-bubble contraction', () => {
     expect(easedOffsets(calls[0]!)).toEqual([0.68])
     expect(easedOffsets(calls[1]!)).toEqual([0.68])
     expect(calls.every(call => call.options?.easing === FUNNEL_TIMING)).toBe(true)
+  })
+
+  it('slides the flying text on the capsule edge at every instant, not only at the waypoints', async () => {
+    const rig = scene()
+    await rig.add('echo')
+    const capsule = calls[0]?.frames ?? []
+    const text = calls[2]?.frames ?? []
+    // The crossfade stop carries opacity only. A browser drops such a stop when
+    // it builds the clip's keyframe list, so the capsule's left edge keeps
+    // interpolating straight across it — but mapping that stop into the text
+    // slide read its missing clip as `inset()` and produced `translateX(0)`. The
+    // text then walked back off the visible edge and had to shove itself the
+    // whole way into the bubble again inside the last 14% of the flight, which
+    // is the stall-then-hard-cut the effect is judged on.
+    const geometry = capsule.filter(frame => frame.clipPath !== undefined)
+    expect(text.map(frame => frame.offset)).toEqual(geometry.map(frame => frame.offset))
+    expect(text.map(frame => frame.easing !== undefined)).toEqual([false, false, false, true, false])
+    // Each stop parks the text exactly on that stop's clip edge, so the two
+    // lists interpolate identically and the text cannot leave the edge between
+    // them either.
+    const slide = (frame: { transform?: string }): number =>
+      Number.parseFloat(/translate3d\((-?[\d.]+)px/.exec(frame.transform ?? '')?.[1] ?? 'NaN')
+    expect(text.map(slide)).toEqual(geometry.map(frame => insets(frame.clipPath).left))
+    // And it only ever travels toward the bubble.
+    const positions = text.map(slide)
+    expect(positions).toEqual([...positions].sort((left, right) => left - right))
+    expect(positions.at(-1)).toBe(640)
+  })
+
+  it('lays the flying text out in the bubble it lands in, so long messages keep their line breaks', async () => {
+    // `white-space: pre` pinned the flying text to a single unwrapped line, so a
+    // long message crossed the whole flight as one 2000px line and only folded
+    // into the bubble's real lines during the crossfade — the text looked right
+    // only once the animation was already over.
+    const message = '很长的消息'.repeat(60)
+    const rig = scene()
+    const echo = await rig.add('echo', message)
+    const bubble = echo.querySelector<HTMLElement>('.host_bubble')!
+    const label = document.querySelector<HTMLElement>('[data-smooth-funnel-label]')!
+    const text = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')!
+    // The line breaks on the way in have to be the bubble's, so the text is laid
+    // out in the bubble's own box: its width, its padding, its wrapping rule.
+    expect(text.style.whiteSpace).not.toBe('pre')
+    expect(text.style.whiteSpace).toBe(getComputedStyle(bubble).whiteSpace)
+    expect(text.style.width).toBe(`${bubble.getBoundingClientRect().width}px`)
+    expect(text.style.boxSizing).toBe('border-box')
+    expect(Number.parseFloat(text.style.padding)).toBe(Number.parseFloat(getComputedStyle(bubble).padding) || 0)
+    // A wrapped message is taller than the composer, so the label has to be tall
+    // enough to hold it or its last lines are cut away before the crossfade.
+    expect(Number.parseFloat(label.style.height)).toBeGreaterThanOrEqual(bubble.getBoundingClientRect().height)
+    // Truncating the text well under a real message's length is visible as lines
+    // appearing during the crossfade, so the cap only has to bound a paste.
+    expect(text.textContent).toBe(message)
+  })
+
+  it('sizes the capsule box for a message taller than the composer', async () => {
+    // A multi-line message is routinely taller than the input box it left. The
+    // capsule's box was sized from the composer alone, so its bottom inset went
+    // negative, clamped to zero, and left the text hanging out under a capsule
+    // that was never big enough to clip it.
+    const rig = scene()
+    // A 200px bubble under a 60px composer: the message is taller than the box
+    // it left, which is the case that used to spill.
+    await rig.add('echo', '很长的消息'.repeat(60), false, 200, 200)
+    const capsule = document.querySelector<HTMLElement>('[data-smooth-funnel-visual]')!
+    const label = document.querySelector<HTMLElement>('[data-smooth-funnel-label]')!
+    // Both boxes must be at least as tall as the bubble, so the clip can cut the
+    // text down to it instead of the text hanging outside.
+    expect(Number.parseFloat(capsule.style.height)).toBe(200)
+    expect(Number.parseFloat(label.style.height)).toBe(200)
+    // And every bottom inset is measured from that box, so none goes negative.
+    const frames = calls.find(call => call.element === capsule)?.frames ?? []
+    expect(frames.length).toBeGreaterThan(0)
+    for (const frame of frames) expect(insets(frame.clipPath).bottom).toBeGreaterThanOrEqual(0)
+    // The clip still closes all the way down to the bubble's own height.
+    expect(insets(frames.at(-1)?.clipPath).bottom).toBeCloseTo(0, 1)
+  })
+
+  it('keeps the text glued to the edge across a retarget', async () => {
+    const rig = scene()
+    const echo = await rig.add('echo', '重新定位的消息')
+    calls.length = 0
+    echo.remove()
+    await rig.add('user', '重新定位的消息')
+    expect(calls).toHaveLength(4)
+    const capsule = calls[0]?.frames ?? []
+    const text = calls[2]?.frames ?? []
+    const geometry = capsule.filter(frame => frame.clipPath !== undefined)
+    expect(text.map(frame => frame.offset)).toEqual(geometry.map(frame => frame.offset))
+    const slide = (frame: { transform?: string }): number =>
+      Number.parseFloat(/translate3d\((-?[\d.]+)px/.exec(frame.transform ?? '')?.[1] ?? 'NaN')
+    expect(text.map(slide)).toEqual(geometry.map(frame => insets(frame.clipPath).left))
+    const positions = text.map(slide)
+    expect(positions).toEqual([...positions].sort((left, right) => left - right))
   })
 
   it('still starts from the composer in an existing conversation and keeps the visual inside its scrolling flow', async () => {

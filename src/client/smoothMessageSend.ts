@@ -35,6 +35,11 @@ const FUNNEL_EASING = 'cubic-bezier(0.25, 0.46, 0.45, 0.94)'
 const ECHO_TTL_MS = 5000
 const COMPOSER_DROP_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
 const ROW_SELECTOR = '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-submission-echo], [data-pending-steering]'
+// How much of the message the flying text carries. The bubble shows all of it,
+// so a cap that is much shorter than a real message is visible as lines
+// appearing during the crossfade; line breaking is cheap next to the send
+// commit this runs on, so the cap only has to bound a pathological paste.
+const TEXT_LIMIT = 4096
 
 export interface SmoothMessageSendOptions {
   enabled?: () => boolean
@@ -131,9 +136,7 @@ function visualBubble(source: HTMLElement, width: number, height: number): HTMLE
  * left edge from the input box to the bubble instead of being cut away while the
  * capsule contracts, and it is already in place when the native bubble fades in.
  */
-function visualLabel(
-  source: HTMLElement, left: number, top: number, width: number, height: number, padding: string,
-): HTMLElement {
+function visualLabel(source: HTMLElement): HTMLElement {
   const label = document.createElement('span')
   const paint = getComputedStyle(source)
   label.setAttribute('data-smooth-funnel-label', '')
@@ -141,18 +144,12 @@ function visualLabel(
   label.setAttribute('inert', '')
   const text = document.createElement('span')
   text.setAttribute('data-smooth-funnel-text', '')
-  text.textContent = source.textContent?.slice(0, 160) ?? ''
+  text.textContent = source.textContent?.slice(0, TEXT_LIMIT) ?? ''
   text.style.display = 'inline-block'
-  text.style.padding = padding === '' ? '0' : padding
-  text.style.whiteSpace = 'pre'
   text.style.willChange = 'transform'
   label.append(text)
   const style = label.style
   style.position = 'fixed'
-  style.left = `${left}px`
-  style.top = `${top}px`
-  style.width = `${width}px`
-  style.height = `${height}px`
   style.boxSizing = 'border-box'
   style.overflow = 'hidden'
   style.clipPath = 'inset(0 0 0 0)'
@@ -162,11 +159,41 @@ function visualLabel(
   style.fontWeight = paint.fontWeight
   style.lineHeight = paint.lineHeight
   style.letterSpacing = paint.letterSpacing
-  style.whiteSpace = 'pre'
+  style.whiteSpace = paint.whiteSpace
   style.pointerEvents = 'none'
   style.zIndex = '1001'
   style.willChange = 'transform, opacity, clip-path'
   return label
+}
+
+/**
+ * Lay the flying text out in the box it is landing in.
+ *
+ * The capsule hands the text to the native bubble during the crossfade, so the
+ * line breaks the user watches on the way in have to be the ones the bubble ends
+ * up with. Measuring against the composer instead — or, as this used to, pinning
+ * `white-space: pre` so it could not wrap at all — sent a long message down the
+ * whole flight as one 2000px line that only folded into the bubble's real lines
+ * while it was already fading out, which read as the text snapping into place
+ * only at the very end.
+ *
+ * The bubble's padding, border and wrapping rules are copied so the breaks match
+ * it exactly. The text is anchored at the top-left of that box, which is where
+ * the capsule's visible box arrives, so the bubble takes over without a move.
+ */
+function layoutText(label: HTMLElement, width: number, paint: CSSStyleDeclaration): void {
+  const text = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')
+  if (text === null) return
+  const style = text.style
+  style.width = `${width}px`
+  style.boxSizing = 'border-box'
+  style.padding = paint.padding === '' ? '0' : paint.padding
+  // Kept for its space only: the ghost already paints the bubble's border, and a
+  // border without a style draws nothing.
+  style.borderWidth = paint.borderWidth
+  style.whiteSpace = paint.whiteSpace
+  style.wordBreak = paint.wordBreak
+  style.overflowWrap = paint.overflowWrap
 }
 
 /**
@@ -176,15 +203,15 @@ function visualLabel(
  * bottom lifts the tall input box onto the bubble's line. Both paint and text
  * share the box, so this single clip also cuts the typed text away.
  *
- * The waypoint offsets carry the deceleration profile (16% of the distance by
- * 7% of the timeline, 52% of it over the last 73%), so the segments between
- * them stay linear and the capsule keeps moving. Only the last waypoint is
- * eased, which is what makes it land softly: easing every keyframe braked to a
- * near stop at each one instead (the curve ends with a ~0.11 slope and restarts
- * at ~1.84).
+ * The waypoint offsets carry the deceleration profile: the first three waypoints
+ * each give up 16% of the remaining distance over a longer slice of the timeline
+ * than the one before, so the segments between them stay linear and the capsule
+ * keeps gliding. The last 52% is the arrival, and it is the only eased segment —
+ * easing every keyframe braked the capsule to a near stop at each one instead,
+ * which read as a stutter mid-flight.
  */
 function funnelFrames(
-  fromWidth: number, fromHeight: number, shoulderWidth: number, neckWidth: number,
+  fromWidth: number, fromHeight: number, boxHeight: number, shoulderWidth: number, neckWidth: number,
   targetWidth: number, targetHeight: number,
   dx: number, dy: number, phase: number, startWidth: number, startHeight: number,
   cornerRadius: number, startOpacity: number,
@@ -194,9 +221,12 @@ function funnelFrames(
   const neckOffset = (NECK_OFFSET - phase) / (1 - phase)
   const px = (value: number): string => `${Math.round(Math.max(0, value) * 100) / 100}px`
   // inset(top right bottom left): the right edge never moves, the bottom lifts
-  // the box onto the bubble's line, and the left does the contracting.
+  // the box onto the bubble's line, and the left does the contracting. The inset
+  // is measured from the box, not from the height being shown, so a bubble that
+  // is taller than the composer still opens up inside a box big enough to hold
+  // its message instead of the text spilling out under a composer-sized capsule.
   const clip = (width: number, height: number): string =>
-    `inset(0 0 ${px(fromHeight - height)} ${px(fromWidth - width)} round ${px(cornerRadius)})`
+    `inset(0 0 ${px(boxHeight - height)} ${px(fromWidth - width)} round ${px(cornerRadius)})`
   const heightAt = (remaining: number): number => targetHeight + remaining * (fromHeight - targetHeight)
   const start: Keyframe = {
     transform: `translate3d(${dx}px, ${dy}px, 0)`,
@@ -242,13 +272,23 @@ function funnelFrames(
  * The text rides the visible left edge: same offsets as the capsule, but the
  * only animated property is the offset that edge travels. It lands on the
  * bubble's own padding, so the native bubble can take over without a move.
+ *
+ * Only the stops that carry the clip are mapped. The crossfade stop is opacity
+ * only, so a browser never builds a clip keyframe for it and the capsule's left
+ * edge interpolates straight across it — mapping that stop anyway turned it into
+ * `translateX(0)`, which walked the text back off the visible edge and then
+ * shoved it the whole way into the bubble again inside the last 14% of the
+ * flight. Dropping it leaves the two lists identical, so the text stays glued to
+ * the edge it rides at every instant rather than only at the waypoints.
  */
 function textSlideFrames(frames: Keyframe[]): Keyframe[] {
-  return frames.map(frame => ({
-    offset: frame.offset ?? 0,
-    ...(frame.easing === undefined ? {} : { easing: frame.easing }),
-    transform: `translate3d(${clipLeftInset(String(frame.clipPath ?? ''))}px, 0, 0)`,
-  }))
+  return frames
+    .filter((frame): frame is Keyframe & { clipPath: string } => typeof frame.clipPath === 'string')
+    .map(frame => ({
+      offset: frame.offset ?? 0,
+      ...(frame.easing === undefined ? {} : { easing: frame.easing }),
+      transform: `translate3d(${clipLeftInset(frame.clipPath)}px, 0, 0)`,
+    }))
 }
 
 function revealFrames(phase: number, revealAt = REVEAL_OFFSET): Keyframe[] {
@@ -332,7 +372,17 @@ function startMotion(
   const neckWidth = Math.max(1, Math.min(fromWidth - 2, target.width))
   const shoulderWidth = Math.min(fromWidth,
     neckWidth + SHOULDER_REMAINING_WIDTH * (fromWidth - neckWidth))
-  const ghost = continuation?.ghost ?? visualBubble(bubble, fromWidth, fromHeight)
+  // The capsule's box has to hold whichever is taller: the composer's input box
+  // on the way out, the bubble's wrapped message on the way in. A multi-line
+  // message is routinely taller than the composer it left, and sizing the box
+  // from the composer alone left the text hanging out under a capsule that was
+  // never big enough to clip it.
+  const boxHeight = Math.max(fromHeight, target.height)
+  // One rounded value for both boxes: the clip insets are rounded to 2dp, and
+  // letting the layout boxes keep the raw rect height left them a fraction of a
+  // pixel apart, which a bounds check reads as the text escaping the capsule.
+  const boxHeightPx = Math.round(boxHeight * 100) / 100
+  const ghost = continuation?.ghost ?? visualBubble(bubble, fromWidth, boxHeightPx)
   ghost.style.position = 'absolute'
   if (ghost.parentElement !== anchor) anchor.appendChild(ghost)
   // The layout box is the landing box: right edge on the bubble's right, top on
@@ -341,6 +391,7 @@ function startMotion(
   const boxTop = target.top - anchorRect.top
   ghost.style.left = `${boxLeft}px`
   ghost.style.top = `${boxTop}px`
+  ghost.style.height = `${boxHeightPx}px`
   const dx = continuation === undefined ? origin.right - target.right : continuation.right - target.right
   const dy = continuation === undefined ? origin.top - target.top : continuation.top - target.top
   const duration = continuation?.ms ?? Math.min(520, Math.max(340, 310 + Math.abs(dy) * 0.42))
@@ -351,15 +402,16 @@ function startMotion(
   const paint = getComputedStyle(bubble)
   const cornerRadius = Math.max(0, Math.min(target.height / 2,
     Number.parseFloat(paint.borderTopLeftRadius) || target.height / 2))
-  const label = continuation?.label ?? visualLabel(bubble, boxLeft, boxTop, fromWidth, fromHeight, paint.padding)
+  const label = continuation?.label ?? visualLabel(bubble)
   label.style.position = 'absolute'
   if (label.parentElement !== anchor) anchor.appendChild(label)
   label.style.left = `${boxLeft}px`
   label.style.top = `${boxTop}px`
   label.style.width = `${fromWidth}px`
-  label.style.height = `${fromHeight}px`
+  label.style.height = `${boxHeightPx}px`
+  layoutText(label, target.width, paint)
   let active = true
-  const frames = funnelFrames(fromWidth, fromHeight, shoulderWidth, neckWidth,
+  const frames = funnelFrames(fromWidth, fromHeight, boxHeight, shoulderWidth, neckWidth,
     target.width, target.height, dx, dy, phase, startWidth, startHeight, cornerRadius, startOpacity)
   // Paint and text share one clip; the text additionally slides with the visible
   // left edge so it is never cut away while the capsule contracts.
@@ -400,7 +452,10 @@ function startMotion(
       const replacement = startMotion(next, nextRow, onDone, {
         ghost, label, opacity: visualOpacity,
         width: Math.max(0, fromWidth - insets.left),
-        height: Math.max(0, fromHeight - insets.bottom),
+        // The clip's bottom inset is measured from the box, which is the taller
+        // of the composer and the bubble — not from the height the flight began
+        // at, so this stays the height actually on screen.
+        height: Math.max(0, boxHeight - insets.bottom),
         right: visual.right, top: visual.top,
         ms: remaining, phase: progress,
       }, ensureFlowPosition)
