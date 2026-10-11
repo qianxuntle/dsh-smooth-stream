@@ -25,7 +25,7 @@ function insets(clipPath?: string): { left: number; bottom: number } {
 
 function scene(): {
   flow: HTMLElement
-  add(kind: 'echo' | 'user' | 'steering-echo' | 'steering', text?: string, attachmentOnly?: boolean): Promise<HTMLElement>
+  add(kind: 'echo' | 'user' | 'steering-echo' | 'steering', text?: string, attachmentOnly?: boolean, bubbleWidth?: number): Promise<HTMLElement>
 } {
   document.body.innerHTML = '<div data-conversation-scroll><div data-chat-flow></div></div><div data-composer-card><textarea data-composer-input></textarea></div>'
   document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect = () => box(736, 70, 300, 60)
@@ -38,7 +38,7 @@ function scene(): {
   dispose = installSmoothMessageSend()
   return {
     flow,
-    async add(kind, text = '你好', attachmentOnly = false) {
+    async add(kind, text = '你好', attachmentOnly = false, bubbleWidth = 60) {
       const row = document.createElement('div')
       if (kind === 'echo' || kind === 'steering-echo') {
         row.setAttribute('data-submission-echo', '')
@@ -47,7 +47,9 @@ function scene(): {
       row.innerHTML = `<div data-slot="conversation.chat.node"><div class="host_userRow"><div class="host_userStack"><div data-message-attachments>photo.png</div>${attachmentOnly ? '' : `<div class="host_bubble">${text}</div>`}</div><button>Copy</button></div></div>`
       row.getBoundingClientRect = () => box(700, 70, 120)
       const bubble = row.querySelector<HTMLElement>('.host_bubble')
-      if (bubble !== null) bubble.getBoundingClientRect = () => box(60, 710, 120)
+      // The bubble's right edge is pinned at 770; its left edge moves with the
+      // width, so a wide bubble sits inside the 700px row the way a real one does.
+      if (bubble !== null) bubble.getBoundingClientRect = () => box(bubbleWidth, 770 - bubbleWidth, 120)
       flow.appendChild(row)
       await new Promise(resolve => setTimeout(resolve, 0))
       return row
@@ -144,10 +146,11 @@ describe('native sent-bubble contraction', () => {
     expect(neck?.transform).toContain('translate3d(18.72px,')
     const width = (frame: typeof neck): number => Number.parseFloat(visual.style.width)
       - insets(frame?.clipPath).left
-    // The middle waypoint keeps 45% of the composer-to-bubble difference, so a
-    // wide composer contracts across the flight instead of snapping shut.
-    expect(width(shoulder)).toBeCloseTo(345.8, 1)
-    expect(width(neck)).toBeCloseTo(56, 1)
+    // The middle waypoint keeps 45% of the composer-to-neck difference, so a
+    // wide composer contracts across the flight instead of snapping shut. With
+    // a 60px bubble the neck is that bubble's own width.
+    expect(width(shoulder)).toBeCloseTo(348, 1)
+    expect(width(neck)).toBeCloseTo(60, 1)
     expect(neck?.clipPath).toContain('round 18px')
     // The tall input box flattens onto the bubble's line before it arrives.
     expect(insets(calls[0]?.frames[0]?.clipPath).bottom).toBeCloseTo(0, 1)
@@ -226,7 +229,37 @@ describe('native sent-bubble contraction', () => {
     expect(frames[0]?.transform).toBe('translate3d(36px, 180px, 0)')
     const neck = frames.find(frame => frame.offset === 0.68)
     const neckWidth = Number.parseFloat(visual.style.width) - insets(neck?.clipPath).left
-    expect(neckWidth).toBeCloseTo(56, 1)
+    // The neck is the bubble's own width: this bubble is 60px, so the flight
+    // funnels from the 736px composer down to the box it is landing in.
+    expect(neckWidth).toBeCloseTo(60, 1)
+  })
+
+  it('keeps a wide bubble near its own width instead of collapsing it to a narrow neck', async () => {
+    // A long reply fills the row: the bubble is 640px inside a 700px row, and the
+    // composer above it is 736px. Forcing the flight through a 72px neck invents a
+    // contraction the real boxes do not have — the widest moment of the trip is
+    // the takeoff, so the capsule has to stay wide the whole way in.
+    const rig = scene()
+    await rig.add('echo', '很长的消息'.repeat(40), false, 640)
+    const visual = document.querySelector<HTMLElement>('[data-smooth-funnel-visual]')!
+    const frames = calls.find(call => call.element === visual)?.frames ?? []
+    const neck = frames.find(frame => frame.offset === 0.68)
+    const neckWidth = Number.parseFloat(visual.style.width) - insets(neck?.clipPath).left
+    expect(neckWidth).toBeGreaterThan(640 * 0.9)
+  })
+
+  it('still funnels a short bubble down toward its own narrow width', async () => {
+    // The short case is the one the funnel was drawn for: a 60px bubble under a
+    // 736px composer must keep a pronounced contraction, or the effect is gone.
+    const rig = scene()
+    await rig.add('echo', '好的')
+    const visual = document.querySelector<HTMLElement>('[data-smooth-funnel-visual]')!
+    const frames = calls.find(call => call.element === visual)?.frames ?? []
+    const neck = frames.find(frame => frame.offset === 0.68)
+    const neckWidth = Number.parseFloat(visual.style.width) - insets(neck?.clipPath).left
+    // 736px composer down to a 60px bubble: a real, pronounced contraction.
+    expect(neckWidth).toBeCloseTo(60, 0)
+    expect(neckWidth).toBeLessThan(736 * 0.5)
   })
 
   it('preserves attachment-only structure without creating a bubble', async () => {

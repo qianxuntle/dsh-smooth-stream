@@ -1,6 +1,6 @@
 {
   "name": "dsh-smooth-stream",
-  "version": "0.8.0-rc.1-fork.1",
+  "version": "0.8.0-rc.2-fork.1",
   "description": "Fluid streaming rendering and silky scrolling for DeepSeek Harness replies, including Markdown, code blocks, tables, and tool results.",
   "license": "MIT",
   "type": "module",
@@ -81,6 +81,9 @@
   "scripts": {
     "benchmark": "node scripts/run-stream-benchmark.mjs",
     "perf:long": "node scripts/measure-long-transcript.mjs",
+    "perf:think": "node scripts/measure-think.mjs",
+    "verify:think-split": "node scripts/verify-think-split.mjs",
+    "verify:think-uncapped": "node scripts/verify-think-uncapped.mjs",
     "build": "tsdown",
     "dev:watch": "tsdown --watch",
     "host:sync": "pnpm build && node scripts/check-lib-fresh.mjs && node scripts/check-external-exports.mjs",

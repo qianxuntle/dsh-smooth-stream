@@ -322,7 +322,14 @@ function startMotion(
   if (!Number.isFinite(fromWidth) || fromWidth <= 0 || !Number.isFinite(fromHeight) || fromHeight <= 0) {
     return undefined
   }
-  const neckWidth = Math.max(1, Math.min(target.width - 2, Math.max(56, Math.min(72, target.width * 0.5))))
+  // The neck is where the contraction bottoms out, and it must stay inside the
+  // real gap between the composer and the bubble. An absolute cap (a fixed
+  // 56-72px neck) is wrong for every bubble that is not short: a long reply
+  // fills the row, so the composer and the bubble are nearly the same width and
+  // the flight should stay wide the whole way in. Clamping to the bubble's own
+  // width instead gives a short bubble the pronounced funnel it was drawn for
+  // and leaves a wide bubble a smooth, almost-straight glide.
+  const neckWidth = Math.max(1, Math.min(fromWidth - 2, target.width))
   const shoulderWidth = Math.min(fromWidth,
     neckWidth + SHOULDER_REMAINING_WIDTH * (fromWidth - neckWidth))
   const ghost = continuation?.ghost ?? visualBubble(bubble, fromWidth, fromHeight)
