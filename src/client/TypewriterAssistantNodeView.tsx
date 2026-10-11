@@ -10,6 +10,7 @@ import { useSmoothStreamContent, type StreamSmoothingPreset } from './useSmoothS
 import { useFpsGuard } from './useFpsGuard.ts'
 import { useLogarithmicFade } from './useLogarithmicFade.ts'
 import { useDecoupledMarkdown } from './useDecoupledMarkdown.ts'
+import { revealTailBoundary, type FrozenPrefix } from './revealTail.ts'
 import { FollowHost } from './FollowHost.tsx'
 import { DEFAULT_STREAM_CONFIG, type StreamMode } from '../config.ts'
 import { DEFAULT_STREAM_SETTINGS, type StreamMotionPreference } from '../settings.ts'
@@ -427,15 +428,75 @@ function FoldableReasoning({
   )
 }
 
+/**
+ * Whether a code unit is whitespace `String.prototype.trimEnd` would strip.
+ *
+ * Covers ASCII whitespace plus the separators and no-break spaces that reach a
+ * streamed model reply, so {@link latestLine} trims exactly what `trimEnd()`
+ * did without ever materialising the trimmed copy.
+ */
+function isTrailingWhitespace(code: number): boolean {
+  return code === 0x20 // space
+    || (code >= 0x09 && code <= 0x0d) // tab, LF, VT, FF, CR
+    || code === 0xa0 // no-break space
+    || code === 0x1680 // ogham space mark
+    || (code >= 0x2000 && code <= 0x200a) // en/em/thin spaces
+    || code === 0x2028 || code === 0x2029 // line/paragraph separator
+    || code === 0x202f || code === 0x205f // narrow/middle mathematical space
+    || code === 0x3000 // ideographic space
+    || code === 0xfeff // zero-width no-break space
+}
+
 function firstLine(text: string): string {
   const newline = text.indexOf('\n')
   return newline === -1 ? text : text.slice(0, newline)
 }
 
+/**
+ * The running Think body.
+ *
+ * Reasoning is plain text, so the whole revealed string does not have to live
+ * in one text node. Splitting it into a frozen prefix and a live tail keeps the
+ * per-frame commit proportional to the tail instead of to everything revealed
+ * so far: the box only shows its last screenful, and at `max` reasoning effort
+ * the block can run to hundreds of thousands of characters, which is far past
+ * the point where re-rasterising the whole node every frame holds 60fps.
+ *
+ * The prefix is re-cut only when the boundary moves (once per window), so the
+ * O(total) slice happens a few hundred times over a whole block rather than
+ * sixty times a second.
+ * @param props - The revealed text to render.
+ * @returns The frozen prefix span followed by the live tail span.
+ */
+const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) {
+  const [frozen, setFrozen] = useState<FrozenPrefix>({ end: 0, text: '' })
+  const boundary = revealTailBoundary(shown)
+  // Adjusting derived state during render (rather than in an effect) keeps the
+  // frozen prefix and the tail in the SAME commit, so no frame can paint a
+  // prefix that disagrees with its tail, and the O(total) slice runs once per
+  // window of revealed text instead of once per frame.
+  if (frozen.end !== boundary) setFrozen({ end: boundary, text: shown.slice(0, boundary) })
+  if (frozen.end === 0) return <>{shown}</>
+  return (
+    <>
+      <span>{frozen.text}</span>
+      <span>{shown.slice(frozen.end)}</span>
+    </>
+  )
+})
+
 function latestLine(text: string): string {
-  const visible = text.trimEnd()
-  const newline = visible.lastIndexOf('\n')
-  return newline === -1 ? visible : visible.slice(newline + 1)
+  // Scans backward over the trailing whitespace and then to the last break,
+  // returning only the final line. `trimEnd()` plus `lastIndexOf()` answered the
+  // same question but copied the WHOLE revealed text on every render, and this
+  // runs once per reveal frame — at `max` reasoning effort that is a fresh
+  // allocation of the whole block sixty times a second, which shows up as GC
+  // pauses rather than as a slow render.
+  let end = text.length
+  while (end > 0 && isTrailingWhitespace(text.charCodeAt(end - 1))) end -= 1
+  if (end === 0) return ''
+  const newline = text.lastIndexOf('\n', end - 1)
+  return text.slice(newline === -1 ? 0 : newline + 1, end)
 }
 
 /**
@@ -641,7 +702,7 @@ function AnimatedReasoning({
             </>
           )}
         >
-          <div ref={fadeRootRef} className={css.thinkBody}>{shown}</div>
+          <div ref={fadeRootRef} className={css.thinkBody}><ThinkBodyText shown={shown} /></div>
         </AnimatedDisclosure>
       </div>
     </div>

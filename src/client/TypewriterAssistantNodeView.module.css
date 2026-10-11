@@ -117,14 +117,17 @@
   line-height: calc(20px + var(--dsh-content-font-delta-secondary, 4px));
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: var(--dsh-thinking-max-height, 300px);
+  /* Fully expanded by default: the reasoning box grows with the block instead
+     of turning into a 300px scroller once the text passes that height.
+     `--dsh-thinking-max-height` still restores a capped, self-scrolling box
+     (for example `300px`) without touching this file, and the rules below that
+     only matter for a scrollable box stay in place for that case. */
+  max-height: var(--dsh-thinking-max-height, none);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.4)) transparent;
   contain: layout;
-  transform: translateZ(0);
-  will-change: scroll-position;
 }
 
 .thinkBody::-webkit-scrollbar {
