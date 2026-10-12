@@ -20,7 +20,12 @@
     .actions { display: none; }
     .assistant .bubble { background: #fff; border-radius: 20px; padding: 9px 16px; }
     .composer { padding: 0 70px 10px; }
-    body.empty-chat .composer { position: absolute; top: calc(50% - 24px); left: 0; right: 0; }
+    /* Pinned near the bottom, like the real composer. It used to sit directly
+       under the transcript, which put its top edge on the bubble's own top: the
+       flight then had no vertical component at all and the capsule could not
+       move up on screen, so any trajectory check here was blind to the lift. */
+    .composer { position: absolute; top: calc(100% - 58px); left: 0; right: 0; }
+    body.empty-chat .composer { top: calc(50% - 24px); }
     .card { display: flex; align-items: center; background: #fff; border: 1px solid #dde2ea; height: 48px; border-radius: 24px; padding: 0 10px 0 20px; gap: 12px; }
     textarea { flex: 1; resize: none; background: transparent; border: 0; outline: 0; color: #1b1b1f; font: inherit; height: 28px; padding-top: 3px; }
     button { width: 34px; height: 34px; border: 0; border-radius: 50%; background: #2f6fed; color: white; font: inherit; cursor: pointer; }

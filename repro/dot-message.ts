@@ -55,7 +55,7 @@ if (!new URLSearchParams(location.search).has('empty')) {
 port.scrollTop = port.scrollHeight
 const dispose = installSmoothMessageSend()
 
-const samples: Array<{ t: number; count: number; kind: 'echo' | 'user' | null; top: number | null; width: number | null; stackWidth: number | null; flowTop: number; composerTop: number; scrollTop: number; color: string | null; animations: number; fixedGhosts: number }> = []
+const samples: Array<{ t: number; count: number; kind: 'echo' | 'user' | null; top: number | null; width: number | null; stackWidth: number | null; flowTop: number; composerTop: number | null; scrollTop: number; color: string | null; animations: number; fixedGhosts: number }> = []
 function sample(): void {
   const rows = flow.querySelectorAll<HTMLElement>('.row.user')
   const last = rows.item(rows.length - 1)
@@ -77,7 +77,7 @@ function sample(): void {
       : Math.max(0, Number.parseFloat(ghost.style.width) - clipLeft),
     stackWidth: last?.querySelector<HTMLElement>('.host_userStack')?.getBoundingClientRect().width ?? null,
     flowTop: flow.getBoundingClientRect().top,
-    composerTop: document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect().top,
+    composerTop: document.querySelector<HTMLElement>('[data-composer-card]')?.getBoundingClientRect().top ?? null,
     scrollTop: port.scrollTop,
     color: painted === undefined ? null : getComputedStyle(painted).backgroundColor,
     animations: painted?.getAnimations().length ?? 0,

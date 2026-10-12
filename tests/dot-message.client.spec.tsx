@@ -23,6 +23,32 @@ function insets(clipPath?: string): { left: number; bottom: number } {
   return { left: px(parts[3]), bottom: px(parts[2]) }
 }
 
+/**
+ * The flight's curve, mirrored from the module. The capsule covers a share of the
+ * distance that grows along one cubic-bezier for the whole trip, so a test can
+ * ask where it should be at any point instead of hard-coding waypoint stops.
+ */
+function flightCurve(t: number): number {
+  if (t <= 0) return 0
+  if (t >= 1) return 1
+  const [x1, y1, x2, y2] = [0.35, 0.2, 0.5, 1]
+  const coef = (p1: number, p2: number): [number, number, number] =>
+    [1 - 3 * p2 + 3 * p1, 3 * p2 - 6 * p1, 3 * p1]
+  const [ax, bx, cx] = coef(x1, x2)
+  const [ay, by, cy] = coef(y1, y2)
+  const fx = (s: number): number => ((ax * s + bx) * s + cx) * s
+  const fy = (s: number): number => ((ay * s + by) * s + cy) * s
+  let lo = 0, hi = 1, s = t
+  for (let i = 0; i < 60; i++) {
+    if (fx(s) < t) lo = s; else hi = s
+    s = (lo + hi) / 2
+  }
+  return fy(s)
+}
+
+/** Distance still to travel at a point of the flight, as a share of the whole. */
+const remainingAt = (t: number): number => 1 - flightCurve(t)
+
 function scene(): {
   flow: HTMLElement
   add(kind: 'echo' | 'user' | 'steering-echo' | 'steering', text?: string, attachmentOnly?: boolean, bubbleWidth?: number, bubbleHeight?: number): Promise<HTMLElement>
@@ -140,69 +166,100 @@ describe('native sent-bubble contraction', () => {
     expect(Number.parseFloat(visual.style.height)).toBeCloseTo(60, 1)
     expect(visual.textContent).toBe('')
     expect(label.textContent).toBe('你好')
-    expect(calls[0]?.frames[1]?.offset).toBe(0.18)
-    expect(calls[0]?.frames[1]?.transform).toBe('translate3d(30.24px, 151.2px, 0)')
-    const shoulder = calls[0]?.frames.find(frame => frame.offset === 0.42)
-    expect(shoulder?.transform).toContain('translate3d(24.48px,')
-    const neck = calls[0]?.frames.find(frame => frame.offset === 0.68)
-    expect(neck?.transform).toContain('translate3d(18.72px,')
-    const width = (frame: typeof neck): number => Number.parseFloat(visual.style.width)
-      - insets(frame?.clipPath).left
-    // The middle waypoint keeps 45% of the composer-to-neck difference, so a
-    // wide composer contracts across the flight instead of snapping shut. With
-    // a 60px bubble the neck is that bubble's own width.
-    expect(width(shoulder)).toBeCloseTo(348, 1)
-    expect(width(neck)).toBeCloseTo(60, 1)
-    expect(neck?.clipPath).toContain('round 18px')
-    // The tall input box flattens onto the bubble's line before it arrives.
-    expect(insets(calls[0]?.frames[0]?.clipPath).bottom).toBeCloseTo(0, 1)
-    expect(insets(calls[0]?.frames[1]?.clipPath).bottom).toBeCloseTo(13.92, 1)
-    expect(insets(shoulder?.clipPath).bottom).toBeCloseTo(21.12, 1)
-    expect(insets(neck?.clipPath).bottom).toBeCloseTo(24, 1)
+    // One smooth run, not four waypoints joined by straight lines. The waypoint
+    // version was 16/32/48% of the distance done at 18/42/68% of the time, which
+    // left half the trip in the last third — the capsule pushed right first and
+    // only then pulled up. This curve is 17/54/87%, the profile the demo settles
+    // on, and every stop sits on it.
+    expect(calls[0]?.frames.map(frame => frame.offset)).toEqual([0, 0.86, 1])
+    for (const frame of (calls[0]?.frames ?? []).slice(0, -1)) {
+      expect(frame.easing).toBe('cubic-bezier(0.35, 0.2, 0.5, 1)')
+    }
+    const dx = 36, dy = 180
+    const at = (offset: number): { x: number; y: number } => {
+      const frame = calls[0]?.frames.find(candidate => candidate.offset === offset)
+      // The final stop is written as plain `translate3d(0, 0, 0)`.
+      const found = /translate3d\((-?[\d.]+)(?:px)?, (-?[\d.]+)(?:px)?,/.exec(frame?.transform ?? '')
+      return { x: Number.parseFloat(found?.[1] ?? 'NaN'), y: Number.parseFloat(found?.[2] ?? 'NaN') }
+    }
+    // Checked against the curve itself rather than restated by hand: the two axes
+    // share one progress, which is what keeps the motion a single line.
+    for (const offset of [0, 0.86, 1]) {
+      const point = at(offset)
+      expect(point.x).toBeCloseTo(dx * remainingAt(offset), 1)
+      expect(point.y).toBeCloseTo(dy * remainingAt(offset), 1)
+    }
+    // The profile itself, evaluated where there is no stop to read: half the
+    // distance is covered by 42% of the flight, not by 68% of it. This is the
+    // whole point of the change.
+    expect(flightCurve(0.18)).toBeCloseTo(0.167, 2)
+    expect(flightCurve(0.42)).toBeCloseTo(0.537, 2)
+    expect(flightCurve(0.68)).toBeCloseTo(0.870, 2)
+    // The capsule starts as the composer's own box and lands on the bubble's: the
+    // visible width is the composer's on the first frame and the bubble's on the
+    // last, and the right edge never moves.
+    const visibleWidth = (frame: (typeof calls)[number]['frames'][number] | undefined): number =>
+      Number.parseFloat(visual.style.width) - insets(frame?.clipPath).left
+    expect(visibleWidth(calls[0]?.frames[0])).toBeCloseTo(700, 1)
+    expect(visibleWidth(calls[0]?.frames.at(-1))).toBeCloseTo(60, 1)
+    expect(calls[0]?.frames.at(-1)?.clipPath).toContain('round 18px')
+    // The tall input box flattens onto the bubble's line as it travels: the bottom
+    // inset is the part of the flattening still to do, so it is zero at takeoff
+    // (the box is the composer exactly) and the whole difference on arrival.
+    const bottomAt = (offset: number): number =>
+      insets(calls[0]?.frames.find(frame => frame.offset === offset)?.clipPath).bottom
+    expect(bottomAt(0)).toBeCloseTo(0, 1)
+    expect(bottomAt(1)).toBeCloseTo(24, 1)
     // The right edge only travels the composer-to-bubble gap, so the contraction
     // is almost entirely on the left, which is the effect being asked for.
-    expect(insets(neck?.clipPath).left).toBeGreaterThan(600)
-    expect(calls[1]?.frames.find(frame => frame.offset === 0.68)?.opacity).toBe(1)
+    expect(insets(calls[0]?.frames.at(-1)?.clipPath).left).toBeGreaterThan(600)
+    expect(calls[1]?.frames.at(-1)?.opacity).toBe(0)
     expect(calls[3]?.frames.find(frame => frame.offset === 0.86)?.opacity).toBe(0)
     expect(calls[0]?.frames[0]?.transform).toBe('translate3d(36px, 180px, 0)')
     expect(calls[0]?.frames.at(-1)?.transform).toContain('translate3d(0, 0, 0)')
-    expect(calls.every(call => call.frames.every(frame => frame.width === undefined))).toBe(true)
+    // Only the text column animates its width. The capsule's box is fixed and the
+    // clip does the contracting, so a width keyframe on the ghost or the label
+    // would fight the clip that is already sizing them.
+    expect(calls[0]?.frames.every(frame => frame.width === undefined)).toBe(true)
+    expect(calls[1]?.frames.every(frame => frame.width === undefined)).toBe(true)
+    expect(calls[3]?.frames.every(frame => frame.width === undefined)).toBe(true)
+    expect(calls[2]?.frames.every(frame => typeof frame.width === 'string')).toBe(true)
     expect(echo.querySelector('[data-message-attachments]')).not.toBeNull()
     expect(document.querySelector('[data-send-flight-ghost]')).toBeNull()
     expect(document.querySelector('#dsh-smooth-stream-dot-message')).toBeNull()
   })
 
-  it('eases only the final approach so the capsule never brakes mid-flight', async () => {
+  it('carries the whole flight on one smooth curve instead of braking at waypoints', async () => {
     const rig = scene()
     await rig.add('echo')
     expect(calls).toHaveLength(4)
-    // Every keyframe used to carry the funnel curve. That curve ends with a
-    // ~0.11 slope and restarts at ~1.84, so all four waypoints braked the
-    // capsule to a near stop and the next segment re-accelerated. Only the last
-    // waypoint keeps the easing now: the segments before it stay linear so the
-    // capsule keeps moving, and the arrival still eases into place.
+    // Every stop carries the same curve, so the capsule accelerates once and
+    // settles once. The waypoint version put the funnel's easing on the last
+    // segment only — that curve ends at a ~0.11 slope and restarts at ~1.84, so
+    // giving it to all four stops braked the capsule to a near stop at each one.
+    // With a single run there is nothing to brake against mid-flight.
     const easedOffsets = (call: typeof calls[number]): Array<number | undefined> =>
       call.frames.filter(frame => frame.easing !== undefined).map(frame => frame.offset)
-    expect(easedOffsets(calls[0]!)).toEqual([0.68])
-    expect(easedOffsets(calls[1]!)).toEqual([0.68])
+    expect(easedOffsets(calls[0]!)).toEqual([0, 0.86])
+    expect(easedOffsets(calls[1]!)).toEqual([0, 0.86])
     expect(calls.every(call => call.options?.easing === FUNNEL_TIMING)).toBe(true)
   })
 
-  it('slides the flying text on the capsule edge at every instant, not only at the waypoints', async () => {
+  it('slides the flying text on the capsule edge at every instant, not only at the stops', async () => {
     const rig = scene()
     await rig.add('echo')
     const capsule = calls[0]?.frames ?? []
     const text = calls[2]?.frames ?? []
-    // The crossfade stop carries opacity only. A browser drops such a stop when
-    // it builds the clip's keyframe list, so the capsule's left edge keeps
-    // interpolating straight across it — but mapping that stop into the text
-    // slide read its missing clip as `inset()` and produced `translateX(0)`. The
-    // text then walked back off the visible edge and had to shove itself the
-    // whole way into the bubble again inside the last 14% of the flight, which
-    // is the stall-then-hard-cut the effect is judged on.
+    // The text slide has to be built from exactly the stops that carry a clip. A
+    // stop the browser drops when it builds the clip's keyframe list (an opacity
+    // only one) reads back as `inset()` and becomes `translateX(0)`: the text
+    // walked off the visible edge and had to shove itself the whole way into the
+    // bubble again inside the last slice of the flight, which is the
+    // stall-then-hard-cut the effect is judged on.
     const geometry = capsule.filter(frame => frame.clipPath !== undefined)
     expect(text.map(frame => frame.offset)).toEqual(geometry.map(frame => frame.offset))
-    expect(text.map(frame => frame.easing !== undefined)).toEqual([false, false, false, true, false])
+    expect(text.map(frame => frame.easing !== undefined)).toEqual([true, true, false])
+    expect(geometry.map(frame => frame.offset)).toEqual([0, 0.86, 1])
     // Each stop parks the text exactly on that stop's clip edge, so the two
     // lists interpolate identically and the text cannot leave the edge between
     // them either.
@@ -215,24 +272,42 @@ describe('native sent-bubble contraction', () => {
     expect(positions.at(-1)).toBe(640)
   })
 
-  it('lays the flying text out in the bubble it lands in, so long messages keep their line breaks', async () => {
-    // `white-space: pre` pinned the flying text to a single unwrapped line, so a
-    // long message crossed the whole flight as one 2000px line and only folded
-    // into the bubble's real lines during the crossfade — the text looked right
-    // only once the animation was already over.
+  it('re-wraps the flying text as the capsule narrows, and lands on the bubble width', async () => {
+    // Two ways this went wrong. Pinning `white-space: pre` sent a long message
+    // across as one 2000px line that only folded during the crossfade. Laying it
+    // out once at the bubble's width fixed that but froze the other end: the text
+    // was one narrow pre-baked column from the very first frame — seven lines wide
+    // where the composer showed two — so it slid across as a template instead of
+    // folding. The column now follows the capsule's visible width at every stop.
     const message = '很长的消息'.repeat(60)
     const rig = scene()
     const echo = await rig.add('echo', message)
     const bubble = echo.querySelector<HTMLElement>('.host_bubble')!
     const label = document.querySelector<HTMLElement>('[data-smooth-funnel-label]')!
     const text = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')!
-    // The line breaks on the way in have to be the bubble's, so the text is laid
-    // out in the bubble's own box: its width, its padding, its wrapping rule.
+    // Wrapping rules still come from the bubble, so the breaks land in the same
+    // places once the columns are the same width.
     expect(text.style.whiteSpace).not.toBe('pre')
     expect(text.style.whiteSpace).toBe(getComputedStyle(bubble).whiteSpace)
-    expect(text.style.width).toBe(`${bubble.getBoundingClientRect().width}px`)
     expect(text.style.boxSizing).toBe('border-box')
     expect(Number.parseFloat(text.style.padding)).toBe(Number.parseFloat(getComputedStyle(bubble).padding) || 0)
+    // The column starts as wide as the flight starts — the composer's own width,
+    // which is what the capsule shows on the first frame — and closes down to the
+    // bubble's, so the handover at the end has nothing left to re-wrap.
+    const composerWidth = 700
+    expect(Number.parseFloat(text.style.width)).toBeCloseTo(composerWidth, 1)
+    const widthFrames = (calls[2]?.frames ?? []).map(frame => Number.parseFloat(frame.width ?? 'NaN'))
+    expect(widthFrames.every(width => Number.isFinite(width))).toBe(true)
+    expect(widthFrames[0]).toBeCloseTo(composerWidth, 1)
+    expect(widthFrames.at(-1)).toBeCloseTo(bubble.getBoundingClientRect().width, 1)
+    expect(widthFrames).toEqual([...widthFrames].sort((left, right) => right - left))
+    // Each stop is exactly the capsule's visible width there: the box minus the
+    // clip's left inset. That is what makes the re-wrap land where the reader can
+    // see it instead of being cut off at the capsule's edge.
+    const visual = document.querySelector<HTMLElement>('[data-smooth-funnel-visual]')!
+    const capsuleFrames = (calls[0]?.frames ?? []).filter(frame => frame.clipPath !== undefined)
+    expect(widthFrames).toEqual(capsuleFrames.map(frame =>
+      Number.parseFloat(visual.style.width) - insets(frame.clipPath).left))
     // A wrapped message is taller than the composer, so the label has to be tall
     // enough to hold it or its last lines are cut away before the crossfade.
     expect(Number.parseFloat(label.style.height)).toBeGreaterThanOrEqual(bubble.getBoundingClientRect().height)
@@ -296,15 +371,21 @@ describe('native sent-bubble contraction', () => {
     const frames = calls.find(call => call.element === visual)?.frames ?? []
     // The same funnel runs here: the flight begins at the composer's box even
     // though the transcript already has rows, because that is the effect.
-    expect(frames.map(frame => frame.offset)).toEqual([0, 0.18, 0.42, 0.68, 0.86, 1])
-    expect(frames.filter(frame => frame.easing !== undefined).map(frame => frame.offset)).toEqual([0.68])
+    expect(frames.map(frame => frame.offset)).toEqual([0, 0.86, 1])
+    expect(frames.filter(frame => frame.easing !== undefined).map(frame => frame.offset)).toEqual([0, 0.86])
     expect(frames[0]?.transform).toBe('translate3d(36px, 90px, 0)')
     const visibleWidth = (clipPath?: string): number => Number.parseFloat(visual.style.width)
       - insets(clipPath).left
     expect(visibleWidth(frames[0]?.clipPath)).toBeCloseTo(700, 1)
+    // The box is the composer's own on the first frame and the bubble's on the
+    // last, so the clip's bottom inset is the part of the flattening still to do.
     expect(insets(frames[0]?.clipPath).bottom).toBeCloseTo(0, 1)
     expect(visibleWidth(frames.at(-1)?.clipPath)).toBeCloseTo(60, 1)
+    // The composer hands back its extra height over the flight: 24px of it here,
+    // and the arrival stop is already 97.7% of the way there.
     expect(insets(frames.at(-1)?.clipPath).bottom).toBeCloseTo(24, 1)
+    expect(insets(frames.at(-2)?.clipPath).bottom).toBeCloseTo(23.5, 1)
+    expect(calls[0]?.frames.at(-1)?.clipPath).toContain('round 18px')
     echo.remove()
     await rig.add('user', '新的消息')
     expect(document.querySelectorAll('[data-smooth-funnel-visual]')).toHaveLength(1)
@@ -319,15 +400,21 @@ describe('native sent-bubble contraction', () => {
     expect(visual.parentElement).toBe(rig.flow)
     expect(visual.style.position).toBe('absolute')
     const frames = calls.find(call => call.element === visual)?.frames ?? []
-    expect(frames.map(frame => frame.offset)).toEqual([0, 0.18, 0.42, 0.68, 0.86, 1])
+    expect(frames.map(frame => frame.offset)).toEqual([0, 0.86, 1])
     // Start transform is the composer's own top edge (300) minus the bubble's
     // (120): the capsule begins where the input box is, not above it.
     expect(frames[0]?.transform).toBe('translate3d(36px, 180px, 0)')
-    const neck = frames.find(frame => frame.offset === 0.68)
-    const neckWidth = Number.parseFloat(visual.style.width) - insets(neck?.clipPath).left
-    // The neck is the bubble's own width: this bubble is 60px, so the flight
-    // funnels from the 736px composer down to the box it is landing in.
-    expect(neckWidth).toBeCloseTo(60, 1)
+    // It funnels from the 736px composer down to the box it is landing in: the
+    // visible width is the composer's on the first frame and the bubble's on the
+    // last, with the contraction spread along the curve in between.
+    const visibleWidth = (clipPath?: string): number =>
+      Number.parseFloat(visual.style.width) - insets(clipPath).left
+    expect(visibleWidth(frames[0]?.clipPath)).toBeCloseTo(700, 1)
+    expect(visibleWidth(frames.at(-1)?.clipPath)).toBeCloseTo(60, 1)
+    for (const [index, offset] of [[1, 0.86]] as const) {
+      const frame = frames[index]
+      expect(visibleWidth(frame?.clipPath)).toBeCloseTo(700 + (60 - 700) * flightCurve(offset), 1)
+    }
   })
 
   it('keeps a wide bubble near its own width instead of collapsing it to a narrow neck', async () => {
@@ -339,9 +426,11 @@ describe('native sent-bubble contraction', () => {
     await rig.add('echo', '很长的消息'.repeat(40), false, 640)
     const visual = document.querySelector<HTMLElement>('[data-smooth-funnel-visual]')!
     const frames = calls.find(call => call.element === visual)?.frames ?? []
-    const neck = frames.find(frame => frame.offset === 0.68)
-    const neckWidth = Number.parseFloat(visual.style.width) - insets(neck?.clipPath).left
-    expect(neckWidth).toBeGreaterThan(640 * 0.9)
+    const visibleWidth = (clipPath?: string): number =>
+      Number.parseFloat(visual.style.width) - insets(clipPath).left
+    // Most of the way through, the capsule is still close to the bubble's width.
+    const late = frames.at(-2)
+    expect(visibleWidth(late?.clipPath)).toBeGreaterThan(640 * 0.95)
   })
 
   it('still funnels a short bubble down toward its own narrow width', async () => {
@@ -351,11 +440,11 @@ describe('native sent-bubble contraction', () => {
     await rig.add('echo', '好的')
     const visual = document.querySelector<HTMLElement>('[data-smooth-funnel-visual]')!
     const frames = calls.find(call => call.element === visual)?.frames ?? []
-    const neck = frames.find(frame => frame.offset === 0.68)
-    const neckWidth = Number.parseFloat(visual.style.width) - insets(neck?.clipPath).left
+    const visibleWidth = (clipPath?: string): number =>
+      Number.parseFloat(visual.style.width) - insets(clipPath).left
     // 736px composer down to a 60px bubble: a real, pronounced contraction.
-    expect(neckWidth).toBeCloseTo(60, 0)
-    expect(neckWidth).toBeLessThan(736 * 0.5)
+    expect(visibleWidth(frames.at(-1)?.clipPath)).toBeCloseTo(60, 0)
+    expect(visibleWidth(frames.at(-1)?.clipPath)).toBeLessThan(736 * 0.5)
   })
 
   it('preserves attachment-only structure without creating a bubble', async () => {
@@ -372,7 +461,7 @@ describe('native sent-bubble contraction', () => {
     const rig = scene()
     const echo = await rig.add('steering-echo', 'continue')
     expect(calls).toHaveLength(4)
-    expect(calls[0]?.frames.find(frame => frame.offset === 0.68)?.clipPath).toContain('round 18px')
+    expect(calls[0]?.frames.at(-1)?.clipPath).toContain('round 18px')
     echo.remove()
     await rig.add('steering', 'continue')
     expect(calls).toHaveLength(8)
