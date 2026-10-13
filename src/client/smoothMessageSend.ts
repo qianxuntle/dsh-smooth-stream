@@ -1,51 +1,25 @@
+import {
+  createSendFlight, SEND_FLIGHT_MS, SEND_REVEAL_OFFSET,
+  type FlightBox, type FlightSample,
+} from './sendFlightGeometry.ts'
+
 /**
  * Send the composed message out of the input box and into its bubble.
  * The capsule starts as the composer's own box and ends as the sent bubble, so
- * the whole flight is one clip-path animation: the right edge crosses only the
- * few pixels between the composer and the bubble, the left edge crosses most of
- * the row, and the bottom lifts the tall input box onto the bubble's line.
- * Position, rounded clip and opacity stay composited, so the transcript is
- * never resized per frame. Existing-chat visuals live inside the scroll flow
- * and move with it.
+ * its visible width, height, and position share one animation. The right edge
+ * crosses only the few pixels between composer and bubble, while the left edge
+ * follows the demo's arc across the row. The visual stays in the scrolling flow.
  */
 
-// The flight is one smooth run along the straight chord between the composer's
-// corner and the bubble's, so the horizontal contraction and the lift happen
-// together at a single rate. It used to be four waypoints joined by straight
-// lines, which left the last leg carrying half the distance in the last third of
-// the time — the capsule pushed right, then pulled up.
-//
-// This curve is the one the demo settles on. Off the mark it keeps a little
-// speed, peaks gently and settles: 17/54/87% of the distance covered at 18/42/68%
-// of the time, against 16/32/48% for the waypoints.
-const FLIGHT_EASING = 'cubic-bezier(0.35, 0.2, 0.5, 1)'
-// The same curve as a function, for the places that need a position rather than a
-// CSS easing: the frame stops below are placed on it.
-function flightEase(t: number): number {
-  if (t <= 0) return 0
-  if (t >= 1) return 1
-  const [x1, y1, x2, y2] = [0.35, 0.2, 0.5, 1]
-  const coef = (p1: number, p2: number): [number, number, number] =>
-    [1 - 3 * p2 + 3 * p1, 3 * p2 - 6 * p1, 3 * p1]
-  const [ax, bx, cx] = coef(x1, x2)
-  const [ay, by, cy] = coef(y1, y2)
-  const fx = (s: number): number => ((ax * s + bx) * s + cx) * s
-  const fy = (s: number): number => ((ay * s + by) * s + cy) * s
-  let lo = 0, hi = 1, s = t
-  for (let i = 0; i < 60; i++) {
-    if (fx(s) < t) lo = s; else hi = s
-    s = (lo + hi) / 2
-  }
-  return fy(s)
-}
-// Where the native bubble starts fading in, as a position along the flight.
-const REVEAL_OFFSET = 0.86
+const FRAME_SAMPLES = 64
+const WRAP_FADE_MS = 90
+const WRAP_LINE_EPS = 1
 const ECHO_TTL_MS = 5000
 const COMPOSER_DROP_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
 const ROW_SELECTOR = '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-submission-echo], [data-pending-steering]'
 // How much of the message the flying text carries. The bubble shows all of it,
-// so a cap that is much shorter than a real message is visible as lines
-// appearing during the crossfade; line breaking is cheap next to the send
+// so a cap that is much shorter than a real message is visible at handoff;
+// line breaking is cheap next to the send
 // commit this runs on, so the cap only has to bound a pathological paste.
 const TEXT_LIMIT = 4096
 
@@ -66,13 +40,8 @@ interface FunnelMotion {
   readonly duration: number
   readonly ghost: HTMLElement
   readonly label: HTMLElement
-  readonly fromWidth: number
-  readonly neckWidth: number
-  readonly targetWidth: number
   readonly animation: Animation
-  readonly labelAnimation: Animation
   readonly reveal: Animation
-  readonly textAnimation: Animation | undefined
   stop(): void
   retarget(bubble: HTMLElement, phase: number): FunnelMotion | undefined
 }
@@ -115,9 +84,9 @@ function visualBubble(source: HTMLElement, width: number, height: number): HTMLE
   ghost.setAttribute('data-smooth-funnel-visual', '')
   const paint = getComputedStyle(source)
   for (const property of [
-    'background-color', 'background-image', 'color', 'border-radius', 'border-color',
+    'border-radius', 'border-color',
     'border-style', 'border-width', 'box-shadow', 'font-family', 'font-size',
-    'font-weight', 'line-height', 'letter-spacing', 'padding', 'text-align',
+    'font-weight', 'line-height', 'letter-spacing', 'text-align',
   ]) {
     const value = paint.getPropertyValue(property)
     if (value !== '') ghost.style.setProperty(property, value)
@@ -134,18 +103,18 @@ function visualBubble(source: HTMLElement, width: number, height: number): HTMLE
   style.pointerEvents = 'none'
   style.zIndex = '1000'
   style.transformOrigin = 'right center'
-  style.willChange = 'transform, opacity, clip-path'
+  style.padding = '0'
+  style.willChange = 'left, top, width, height, opacity'
   return ghost
 }
 
 /**
- * The text half of the capsule. The outer box shares the capsule's box and clip;
- * the inner text is offset by that clip's left inset, so it rides the visible
- * left edge from the input box to the bubble instead of being cut away while the
- * capsule contracts, and it is already in place when the native bubble fades in.
+ * The text half of the capsule. It lives inside the painted bubble so Host
+ * themes and Chromium's automatic darkening paint its text against the same
+ * background. The text starts at the capsule's visible left edge by layout.
  */
 function visualLabel(source: HTMLElement): HTMLElement {
-  const label = document.createElement('span')
+  const label = document.createElement('div')
   const paint = getComputedStyle(source)
   label.setAttribute('data-smooth-funnel-label', '')
   label.setAttribute('aria-hidden', 'true')
@@ -154,30 +123,28 @@ function visualLabel(source: HTMLElement): HTMLElement {
   text.setAttribute('data-smooth-funnel-text', '')
   text.textContent = source.textContent?.slice(0, TEXT_LIMIT) ?? ''
   text.style.display = 'inline-block'
-  text.style.willChange = 'transform'
+  text.style.willChange = 'width'
   label.append(text)
   const style = label.style
-  style.position = 'fixed'
+  style.position = 'absolute'
   style.boxSizing = 'border-box'
-  style.overflow = 'hidden'
-  style.clipPath = 'inset(0 0 0 0)'
-  style.color = paint.color
+  style.overflow = 'visible'
   style.fontFamily = paint.fontFamily
   style.fontSize = paint.fontSize
   style.fontWeight = paint.fontWeight
   style.lineHeight = paint.lineHeight
   style.letterSpacing = paint.letterSpacing
   style.whiteSpace = paint.whiteSpace
+  style.margin = '0'
   style.pointerEvents = 'none'
-  style.zIndex = '1001'
-  style.willChange = 'transform, opacity, clip-path'
+  style.zIndex = '1'
   return label
 }
 
 /**
  * Lay the flying text out in the box it is landing in.
  *
- * The capsule hands the text to the native bubble during the crossfade, so the
+ * The capsule hands the text to the native bubble at the end of the flight, so the
  * line breaks the user watches on the way in have to be the ones the bubble ends
  * up with. Measuring against the composer instead — or, as this used to, pinning
  * `white-space: pre` so it could not wrap at all — sent a long message down the
@@ -204,171 +171,138 @@ function layoutText(label: HTMLElement, width: number, paint: CSSStyleDeclaratio
   style.overflowWrap = paint.overflowWrap
 }
 
-/**
- * One clip animation carries the whole flight. The capsule starts as the
- * composer's box and ends as the sent bubble, so the right edge crosses only
- * the few pixels between them, the left edge crosses most of the row, and the
- * bottom lifts the tall input box onto the bubble's line. Both paint and text
- * share the box, so this single clip also cuts the typed text away.
- *
- * The waypoint offsets carry the deceleration profile: the first three waypoints
- * each give up 16% of the remaining distance over a longer slice of the timeline
- * than the one before, so the segments between them stay linear and the capsule
- * keeps gliding. The last 52% is the arrival, and it is the only eased segment —
- * easing every keyframe braked the capsule to a near stop at each one instead,
- * which read as a stutter mid-flight.
- */
-/**
- * One clip animation carries the whole flight. The capsule starts as the
- * composer's box and ends as the sent bubble, so the right edge crosses only the
- * few pixels between them, the left edge crosses most of the row, and the bottom
- * lifts the tall input box onto the bubble's line.
- *
- * The whole trip is one smooth run, not four waypoints joined by straight lines.
- * The waypoint version gave up a fixed share of the remaining distance over an
- * ever-longer slice of the timeline, which leaves the last leg carrying almost
- * everything: measured, it was 16/32/48% done at 18/42/68% of the time and then
- * covered the other half of the distance in the last third. That is the
- * push-right-then-pull-up motion — the capsule glides across and only then
- * climbs, with a visible corner where the two meet. Sampling the demo next to it
- * showed the same profile to a point; its curve is 17/54/87% over the same
- * offsets.
- *
- * So the path is the straight chord, which both axes already share, and the
- * character comes from the easing curve instead. One run of
- * `cubic-bezier(0.35, 0.2, 0.5, 1)` is what the demo uses: it keeps a little
- * speed off the mark, peaks gently and settles. `REVEAL_OFFSET` still marks where
- * the native bubble starts fading in, and it stays a position on that curve.
- */
+/** Round visible dimensions the same way as the demo's capsule. */
+function rounded(value: number): number {
+  return Math.round(Math.max(0, value) * 100) / 100
+}
+
+/** Match a visible width back to the sampled flight after a Host render stall. */
+function phaseAtWidth(sampleAt: (time: number) => FlightSample, width: number, fallback: number): number {
+  const start = sampleAt(0).width
+  const end = sampleAt(1).width
+  if (start - end < 1) return fallback
+  let lo = 0, hi = 1
+  for (let i = 0; i < 20; i++) {
+    const mid = (lo + hi) / 2
+    if (sampleAt(mid).width > width) lo = mid
+    else hi = mid
+  }
+  return Math.max(0, Math.min(1, (lo + hi) / 2))
+}
+
+/** Animate the visible box itself so its text cannot lag behind a separate clip. */
 function funnelFrames(
-  fromWidth: number, fromHeight: number, boxHeight: number,
-  targetWidth: number, targetHeight: number,
-  dx: number, dy: number, phase: number, startWidth: number,
-  cornerRadius: number, startOpacity: number,
+  sampleAt: (time: number) => FlightSample,
+  anchorRect: DOMRect, cornerRadius: number,
 ): Keyframe[] {
-  const clamp = (value: number): number => Math.max(0, Math.min(1, value))
-  const px = (value: number): string => `${Math.round(Math.max(0, value) * 100) / 100}px`
-  // inset(top right bottom left): the right edge never moves, the bottom lifts
-  // the box onto the bubble's line, and the left does the contracting. The inset
-  // is measured from the box, not from the height being shown, so a bubble that
-  // is taller than the composer still opens up inside a box big enough to hold
-  // its message instead of the text spilling out under a composer-sized capsule.
-  const clip = (width: number, height: number): string =>
-    `inset(0 0 ${px(boxHeight - height)} ${px(fromWidth - width)} round ${px(cornerRadius)})`
-  const heightAt = (progress: number): number =>
-    fromHeight + progress * (targetHeight - fromHeight)
-  const widthAt = (progress: number): number =>
-    startWidth + progress * (targetWidth - startWidth)
-  // Where the flight stands at a given point of the timeline. A continuation
-  // resumes mid-flight, so the remaining curve is scaled to what is still to come.
-  const at = (u: number): number =>
-    phase + flightEase(clamp(u)) * (1 - phase)
-  const frames: Keyframe[] = [
-    {
-      transform: `translate3d(${px(dx * (1 - at(0)))}, ${px(dy * (1 - at(0)))}, 0)`,
-      clipPath: clip(widthAt(at(0)), heightAt(at(0))), opacity: startOpacity, offset: 0,
-      easing: FLIGHT_EASING,
-    },
-    // Opacity only: the capsule holds full paint until the native bubble starts
-    // fading in, so the handoff is a crossfade in place rather than the text
-    // blinking out and being redrawn. Keying it here also keeps the curve's shape
-    // in the clip's own keyframe list — a stop the browser drops for clipPath
-    // would let the clip interpolate straight across it and outrun the box.
-    {
-      transform: `translate3d(${px(dx * (1 - at(REVEAL_OFFSET)))}, ${px(dy * (1 - at(REVEAL_OFFSET)))}, 0)`,
-      clipPath: clip(widthAt(at(REVEAL_OFFSET)), heightAt(at(REVEAL_OFFSET))),
-      opacity: startOpacity, offset: REVEAL_OFFSET, easing: FLIGHT_EASING,
-    },
-    {
-      transform: 'translate3d(0, 0, 0)',
-      clipPath: clip(targetWidth, targetHeight), opacity: 0, offset: 1,
-    },
-  ]
+  const frames: Keyframe[] = []
+  for (let i = 0; i <= FRAME_SAMPLES; i++) {
+    const time = i / FRAME_SAMPLES
+    const sample = sampleAt(time)
+    frames.push({
+      offset: time,
+      left: `${rounded(sample.x - anchorRect.left)}px`,
+      top: `${rounded(sample.y - anchorRect.top)}px`,
+      width: `${rounded(sample.width)}px`,
+      height: `${rounded(sample.height)}px`,
+      borderRadius: `${rounded(cornerRadius)}px`,
+      opacity: 1,
+    })
+  }
   return frames
 }
 
-/**
- * The text rides the visible left edge: same offsets as the capsule, but the
- * only animated property is the offset that edge travels. It lands on the
- * bubble's own padding, so the native bubble can take over without a move.
- *
- * Only the stops that carry the clip are mapped. The crossfade stop is opacity
- * only, so a browser never builds a clip keyframe for it and the capsule's left
- * edge interpolates straight across it — mapping that stop anyway turned it into
- * `translateX(0)`, which walked the text back off the visible edge and then
- * shoved it the whole way into the bubble again inside the last 14% of the
- * flight. Dropping it leaves the two lists identical, so the text stays glued to
- * the edge it rides at every instant rather than only at the waypoints.
- */
-function textSlideFrames(frames: Keyframe[]): Keyframe[] {
-  return frames
-    .filter((frame): frame is Keyframe & { clipPath: string } => typeof frame.clipPath === 'string')
-    .map(frame => ({
-      offset: frame.offset ?? 0,
-      ...(frame.easing === undefined ? {} : { easing: frame.easing }),
-      transform: `translate3d(${clipLeftInset(frame.clipPath)}px, 0, 0)`,
-    }))
+/** Let the line count grow only when the capsule can contain the next line. */
+interface WrapStep { width: number; lines: number }
+interface WrapPlan { steps: WrapStep[]; padY: number; lineHeight: number; startWidth: number; finalWidth: number }
+
+/** Measure the real bubble's line breaks once before starting the flight. */
+function measureWrap(
+  text: HTMLElement, paint: CSSStyleDeclaration, anchor: HTMLElement,
+  startWidth: number, finalWidth: number,
+): WrapPlan | undefined {
+  if (text.textContent === '' || startWidth <= finalWidth + 1) return undefined
+  const ruler = text.cloneNode(true) as HTMLElement
+  ruler.style.position = 'absolute'
+  ruler.style.left = '0'
+  ruler.style.top = '0'
+  ruler.style.visibility = 'hidden'
+  ruler.style.pointerEvents = 'none'
+  ruler.style.transform = 'none'
+  ruler.style.fontFamily = paint.fontFamily
+  ruler.style.fontSize = paint.fontSize
+  ruler.style.fontWeight = paint.fontWeight
+  ruler.style.lineHeight = paint.lineHeight
+  ruler.style.letterSpacing = paint.letterSpacing
+  ruler.style.textAlign = paint.textAlign
+  ruler.style.width = `${startWidth}px`
+  anchor.appendChild(ruler)
+  const range = document.createRange()
+  const cache = new Map<number, number>()
+  const lineAt = (width: number): number => {
+    const key = Math.round(width)
+    const cached = cache.get(key)
+    if (cached !== undefined) return cached
+    ruler.style.width = `${key}px`
+    range.selectNodeContents(ruler)
+    const rects = [...range.getClientRects()].filter(rect => rect.height > 0)
+    const lines = Math.max(1, rects.length)
+    cache.set(key, lines)
+    return lines
+  }
+  try {
+    if (typeof range.getClientRects !== 'function') return undefined
+    const widest = Math.max(startWidth, finalWidth)
+    const startLines = lineAt(widest)
+    const finalLines = lineAt(finalWidth)
+    const steps: WrapStep[] = []
+    let previousLines = startLines
+    // Find each transition by bisection instead of the demo's 400 full scans.
+    for (let desired = startLines + 1; desired <= finalLines; desired++) {
+      let lo = Math.ceil(finalWidth), hi = Math.floor(widest)
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2)
+        if (lineAt(mid) >= desired) lo = mid
+        else hi = mid - 1
+      }
+      const lines = lineAt(lo)
+      if (lines <= previousLines) continue
+      steps.push({ width: Math.max(finalWidth, lo), lines })
+      previousLines = lines
+    }
+    const lineHeight = Number.parseFloat(paint.lineHeight)
+      || (Number.parseFloat(paint.fontSize) || 14) * 1.2
+    return {
+      steps,
+      padY: (Number.parseFloat(paint.paddingTop) || 0) + (Number.parseFloat(paint.paddingBottom) || 0),
+      lineHeight, startWidth: widest, finalWidth,
+    }
+  } finally {
+    range.detach?.()
+    ruler.remove()
+  }
 }
 
-/**
- * The text column follows the capsule's visible width, so the message re-wraps
- * while it flies.
- *
- * Laying the text out once, at the width of the bubble it is landing in, is the
- * cheap version and it is the wrong one: a long message is one narrow column
- * from the first frame — seven lines wide where the input box had two — so the
- * reader watches a pre-baked block slide across instead of text folding into its
- * final shape. That is exactly the "rendered from a template" look.
- *
- * So the column is animated with the same stops as the capsule: at every instant
- * it is as wide as the capsule can show, which is the box minus the clip's left
- * inset. A long message therefore starts at the composer's full width, gives up
- * a line every time the capsule narrows past a break point, and arrives on the
- * bubble's own width — the last keyframe is exactly the bubble, so the handover
- * at the end still needs no re-wrap.
- */
-function textWidthFrames(frames: Keyframe[], boxWidth: number): Keyframe[] {
-  return frames
-    .filter((frame): frame is Keyframe & { clipPath: string } => typeof frame.clipPath === 'string')
-    .map(frame => ({
-      offset: frame.offset ?? 0,
-      ...(frame.easing === undefined ? {} : { easing: frame.easing }),
-      width: `${Math.max(0, boxWidth - clipLeftInset(frame.clipPath))}px`,
-    }))
+function wrapWidthAt(sample: FlightSample, time: number, plan: WrapPlan | undefined): number {
+  if (plan === undefined) return sample.width
+  if (time >= 1) return plan.finalWidth
+  const allowed = Math.max(1, Math.floor(
+    (sample.height - plan.padY - WRAP_LINE_EPS) / plan.lineHeight))
+  let width = plan.startWidth
+  for (const step of plan.steps) {
+    if (step.lines <= allowed) width = step.width
+    else break
+  }
+  return Math.max(0, Math.min(width, sample.width))
 }
 
-function revealFrames(phase: number, revealAt = REVEAL_OFFSET): Keyframe[] {
+function revealFrames(phase: number, revealAt = SEND_REVEAL_OFFSET): Keyframe[] {
   const revealOffset = (revealAt - phase) / (1 - phase)
   const startOpacity = phase < revealAt ? 0 : Math.min(1, (phase - revealAt) / (1 - revealAt))
   const frames: Keyframe[] = [{ opacity: startOpacity, offset: 0 }]
   if (revealOffset > 0 && revealOffset < 1) frames.push({ opacity: 0, offset: revealOffset })
   frames.push({ opacity: 1, offset: 1 })
   return frames
-}
-
-/** Left inset of a clip string such as `inset(0 0 8px 40px round 18px)`. */
-function clipLeftInset(clipPath: string): number {
-  const open = clipPath.indexOf('inset(')
-  if (open === -1) return 0
-  const round = clipPath.indexOf(' round', open)
-  const body = clipPath.slice(open + 'inset('.length, round === -1 ? clipPath.indexOf(')', open) : round)
-  const parts = body.trim().split(/\s+/)
-  if (parts.length < 3) return 0
-  return Number.parseFloat(parts[3] ?? '0') || 0
-}
-
-/** Visible size of a clipped capsule: its box minus the left and bottom insets. */
-function clipInsets(ghost: HTMLElement): { left: number; bottom: number } {
-  const clip = getComputedStyle(ghost).clipPath
-  const open = clip.indexOf('inset(')
-  if (open === -1) return { left: 0, bottom: 0 }
-  const round = clip.indexOf(' round', open)
-  const body = clip.slice(open + 'inset('.length, round === -1 ? clip.indexOf(')', open) : round)
-  const parts = body.trim().split(/\s+/)
-  // A box whose insets are all zero computes to `inset(0px)`.
-  if (parts.length < 3) return { left: 0, bottom: 0 }
-  const px = (value: string | undefined): number => Number.parseFloat(value ?? '0') || 0
-  return { left: px(parts[3]), bottom: px(parts[2]) }
 }
 
 /**
@@ -379,7 +313,7 @@ function clipInsets(ghost: HTMLElement): { left: number; bottom: number } {
 function startMotion(
   bubble: HTMLElement, row: HTMLElement,
   onDone: (motion: FunnelMotion) => void,
-  continuation?: { ghost: HTMLElement; label: HTMLElement; width: number; height: number; opacity: number; right: number; top: number; ms: number; phase: number },
+  continuation?: { ghost: HTMLElement; label: HTMLElement; width: number; height: number; right: number; top: number; ms: number; phase: number },
   ensureFlowPosition?: (flow: HTMLElement) => void,
 ): FunnelMotion | undefined {
   // Attachment-only messages carry no text, but they still get the flight: the
@@ -395,121 +329,117 @@ function startMotion(
   ensureFlowPosition?.(flow)
   const anchor: HTMLElement = flow
   const anchorRect = anchor.getBoundingClientRect()
-  const rowWidth = row.getBoundingClientRect().width
-  // The capsule starts as the composer itself: its full width, its full height,
-  // its own place on screen. A transcript narrower than the composer clamps the
-  // start so the flight never begins wider than the row it lands in.
-  const fromWidth = continuation === undefined
-    ? Math.min(origin.width, rowWidth > 0 ? rowWidth : origin.width)
-    : Number.parseFloat(continuation.ghost.style.width) || origin.width
-  const fromHeight = continuation === undefined
-    ? origin.height
-    : Number.parseFloat(continuation.ghost.style.height) || origin.height
+  // The demo starts at the complete composer card, including its 16px gutters.
+  // Its overlay is anchored to the flow, but may extend past the content column.
+  const fromWidth = continuation?.width ?? origin.width
+  const fromHeight = continuation?.height ?? origin.height
   if (!Number.isFinite(fromWidth) || fromWidth <= 0 || !Number.isFinite(fromHeight) || fromHeight <= 0) {
     return undefined
   }
-  // The neck is where the contraction bottoms out, and it must stay inside the
-  // real gap between the composer and the bubble. An absolute cap (a fixed
-  // 56-72px neck) is wrong for every bubble that is not short: a long reply
-  // fills the row, so the composer and the bubble are nearly the same width and
-  // the flight should stay wide the whole way in. Clamping to the bubble's own
-  // width instead gives a short bubble the pronounced funnel it was drawn for
-  // and leaves a wide bubble a smooth, almost-straight glide.
-  const neckWidth = Math.max(1, Math.min(fromWidth - 2, target.width))
-  // The capsule's box has to hold whichever is taller: the composer's input box
-  // on the way out, the bubble's wrapped message on the way in. A multi-line
-  // message is routinely taller than the composer it left, and sizing the box
-  // from the composer alone left the text hanging out under a capsule that was
-  // never big enough to clip it.
-  const boxHeight = Math.max(fromHeight, target.height)
-  // One rounded value for both boxes: the clip insets are rounded to 2dp, and
-  // letting the layout boxes keep the raw rect height left them a fraction of a
-  // pixel apart, which a bounds check reads as the text escaping the capsule.
-  const boxHeightPx = Math.round(boxHeight * 100) / 100
-  const ghost = continuation?.ghost ?? visualBubble(bubble, fromWidth, boxHeightPx)
+  const ghost = continuation?.ghost ?? visualBubble(bubble, fromWidth, fromHeight)
   ghost.style.position = 'absolute'
   if (ghost.parentElement !== anchor) anchor.appendChild(ghost)
-  // The layout box is the landing box: right edge on the bubble's right, top on
-  // the bubble's top. The clip is what makes the visible box travel.
-  const boxLeft = target.right - fromWidth - anchorRect.left
+  const boxLeft = target.left - anchorRect.left
   const boxTop = target.top - anchorRect.top
   ghost.style.left = `${boxLeft}px`
   ghost.style.top = `${boxTop}px`
-  ghost.style.height = `${boxHeightPx}px`
-  const dx = continuation === undefined ? origin.right - target.right : continuation.right - target.right
-  const dy = continuation === undefined ? origin.top - target.top : continuation.top - target.top
-  const duration = continuation?.ms ?? Math.min(520, Math.max(340, 310 + Math.abs(dy) * 0.42))
+  ghost.style.width = `${target.width}px`
+  ghost.style.height = `${target.height}px`
+  const fromRight = continuation?.right ?? origin.right
+  const fromTop = continuation?.top ?? origin.top
+  const from: FlightBox = {
+    left: fromRight - fromWidth, top: fromTop, right: fromRight,
+    width: fromWidth, height: fromHeight,
+  }
+  const landing: FlightBox = {
+    left: target.left, top: target.top, right: target.right,
+    width: target.width, height: target.height,
+  }
+  const sampleAt = createSendFlight(from, landing, fromWidth)
+  const duration = continuation?.ms ?? SEND_FLIGHT_MS
   const phase = continuation?.phase ?? 0
-  const startWidth = continuation?.width ?? fromWidth
-  const startOpacity = continuation?.opacity ?? 1
   const paint = getComputedStyle(bubble)
   const cornerRadius = Math.max(0, Math.min(target.height / 2,
     Number.parseFloat(paint.borderTopLeftRadius) || target.height / 2))
   const label = continuation?.label ?? visualLabel(bubble)
-  label.style.position = 'absolute'
-  if (label.parentElement !== anchor) anchor.appendChild(label)
-  label.style.left = `${boxLeft}px`
-  label.style.top = `${boxTop}px`
-  label.style.width = `${fromWidth}px`
-  label.style.height = `${boxHeightPx}px`
+  if (label.parentElement !== ghost) ghost.appendChild(label)
+  label.style.left = '0'
+  label.style.top = '0'
+  label.style.width = '100%'
+  label.style.height = '100%'
   // Start at the width the flight begins at, not at the bubble's: the animation
   // below takes over from here on the first frame.
-  layoutText(label, startWidth, paint)
+  layoutText(label, fromWidth, paint)
   let active = true
-  const frames = funnelFrames(fromWidth, fromHeight, boxHeight,
-    target.width, target.height, dx, dy, phase, startWidth, cornerRadius, startOpacity)
-  // Paint and text share one clip; the text additionally slides with the visible
-  // left edge and re-columns to it, so it is never cut away while the capsule
-  // contracts and the line breaks happen where the reader can see them.
-  const animation = ghost.animate(frames, { duration, easing: 'linear', fill: 'forwards' })
-  const labelAnimation = label.animate(frames, { duration, easing: 'linear', fill: 'forwards' })
+  const frames = funnelFrames(sampleAt, anchorRect, cornerRadius)
   const textNode = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')
-  const widthFrames = textWidthFrames(frames, fromWidth)
-  const textAnimation = textNode?.animate(
-    textSlideFrames(frames).map((frame, index) => ({ ...frame, ...widthFrames[index] })),
+  const wrapPlan = textNode === null ? undefined
+    : measureWrap(textNode, paint, anchor, fromWidth, target.width)
+  // The child starts at the left edge of the real capsule at every frame.
+  const animation = ghost.animate(frames, { duration, easing: 'linear', fill: 'forwards' })
+  let textFrame: number | undefined
+  const paintText = (): void => {
+    textFrame = undefined
+    if (!active || textNode === null) return
+    const time = Math.max(0, Math.min(1, Number(animation.currentTime ?? 0) / duration))
+    const sample = sampleAt(time)
+    textNode.style.width = `${rounded(wrapWidthAt(sample, time, wrapPlan))}px`
+    if (time < 1) textFrame = requestAnimationFrame(paintText)
+  }
+  paintText()
+  const reveal = bubble.animate(revealFrames(phase, SEND_REVEAL_OFFSET),
     { duration, easing: 'linear', fill: 'forwards' })
-  const reveal = bubble.animate(revealFrames(phase, REVEAL_OFFSET),
-    { duration, easing: 'linear', fill: 'forwards' })
+  let wrapFade: Animation | undefined
+  let textHeight = textNode?.getBoundingClientRect().height ?? 0
+  const wrapObserver = textNode !== null && typeof ResizeObserver !== 'undefined'
+    ? new ResizeObserver(() => {
+      const nextHeight = textNode.getBoundingClientRect().height
+      if (active && nextHeight > textHeight + 1) {
+        wrapFade?.cancel()
+        wrapFade = textNode.animate([{ opacity: 0.55 }, { opacity: 1 }],
+          { duration: WRAP_FADE_MS, easing: 'linear' })
+      }
+      textHeight = nextHeight
+    })
+    : undefined
+  if (textNode !== null) wrapObserver?.observe(textNode)
   const motion: FunnelMotion = {
-    target: bubble, duration, ghost, label, fromWidth, neckWidth, targetWidth: target.width,
-    animation, labelAnimation, reveal, textAnimation,
+    target: bubble, duration, ghost, label,
+    animation, reveal,
     stop() {
       if (!active) return
       active = false
       animation.cancel()
-      labelAnimation.cancel()
-      textAnimation?.cancel()
+      if (textFrame !== undefined) cancelAnimationFrame(textFrame)
       reveal.cancel()
+      wrapObserver?.disconnect()
+      wrapFade?.cancel()
       ghost.remove()
-      label.remove()
       onDone(motion)
     },
     retarget(next, progress) {
       if (!active || !next.isConnected) return undefined
       const visual = ghost.getBoundingClientRect()
-      const insets = clipInsets(ghost)
-      const visualOpacity = Number.parseFloat(getComputedStyle(ghost).opacity) || 0
-      const remaining = Math.max(1, duration * (1 - progress))
+      const seen = phaseAtWidth(sampleAt, visual.width, progress)
+      const remaining = Math.max(1, duration * (1 - seen))
+      const handoffPhase = phase + (1 - phase) * seen
       active = false
       animation.cancel()
-      labelAnimation.cancel()
-      textAnimation?.cancel()
+      if (textFrame !== undefined) cancelAnimationFrame(textFrame)
       reveal.cancel()
+      wrapObserver?.disconnect()
+      wrapFade?.cancel()
       onDone(motion)
       const nextRow = next.closest<HTMLElement>(ROW_SELECTOR) ?? row
       const replacement = startMotion(next, nextRow, onDone, {
-        ghost, label, opacity: visualOpacity,
-        width: Math.max(0, fromWidth - insets.left),
-        // The clip's bottom inset is measured from the box, which is the taller
-        // of the composer and the bubble — not from the height the flight began
-        // at, so this stays the height actually on screen.
-        height: Math.max(0, boxHeight - insets.bottom),
+        ghost, label,
+        width: visual.width,
+        height: visual.height,
         right: visual.right, top: visual.top,
-        ms: remaining, phase: progress,
+        ms: remaining, phase: handoffPhase,
       }, ensureFlowPosition)
       if (replacement === undefined) {
         ghost.remove()
-        label.remove()
       }
       return replacement
     },
@@ -666,7 +596,11 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         const echo = queue.splice(index, 1)[0]
         if (queue.length === 0) echoes.delete(flow)
         if (echo !== undefined && bubble !== undefined && echo.motion !== undefined && allowed()) {
-          const phase = Math.min(1, (Date.now() - echo.at) / echo.motion.duration)
+          // A send can block the renderer while the Host commits its row. Wall
+          // time then outruns the frames the user actually saw, so retargeting
+          // from Date.now() flashes the native bubble before the capsule lands.
+          const phase = Math.max(0, Math.min(1,
+            Number(echo.motion.animation.currentTime ?? 0) / echo.motion.duration))
           if (phase < 1) register(echo.motion.retarget(bubble, phase))
           else echo.motion.stop()
         }
