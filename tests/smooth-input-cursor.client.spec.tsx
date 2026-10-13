@@ -17,6 +17,12 @@ function caret(): HTMLElement {
   return element!
 }
 
+/** The carried offset, read back out of the composited transform. */
+function carriedY(element: HTMLElement): number {
+  const match = /translate3d\(\s*[-\d.]+px,\s*([-\d.]+)px/.exec(element.style.transform)
+  return match === null ? 0 : Number.parseFloat(match[1]!)
+}
+
 function composer(): HTMLTextAreaElement {
   return document.querySelector<HTMLTextAreaElement>('[data-composer-input]')!
 }
@@ -34,6 +40,10 @@ function place(top: number, left = 100): void {
 }
 
 beforeEach(() => {
+  // jsdom ships no canvas backend and logs a "Not implemented" error on every
+  // getContext call. The metrics module falls back to font-size ratios, so stub
+  // the call out rather than let the noise bury a real failure.
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
     frames.push(callback)
     return frames.length
@@ -52,6 +62,7 @@ afterEach(() => {
   dispose?.()
   dispose = undefined
   frames = []
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
 })
@@ -120,5 +131,29 @@ describe('smooth input cursor', () => {
     tick(16)
     expect(caret().style.transform).toBe('')
     expect(caret().classList.contains('dsh-hidden')).toBe(true)
+  })
+
+  it('stays glued to the composer across a whole eased drop', () => {
+    place(300)
+    dispose = installSmoothInputCursor()
+    composer().focus()
+    composer().dispatchEvent(new FocusEvent('focus', { bubbles: true }))
+    tick()
+    expect(caret().classList.contains('dsh-hidden')).toBe(false)
+    // Where the caret sits inside its composer is fixed while only the composer
+    // moves, so that offset is the invariant the whole drop has to preserve.
+    const offsetInComposer = Number.parseFloat(caret().style.top) - 300
+
+    // The real drop is an element.animate() transform on the composer card: it
+    // fires no input, key, selection or scroll event, no transitionend, and it
+    // changes no size. Every one of the plugin's other signals stays silent, so a
+    // caret that only re-measures on events ends up stranded at the pre-drop
+    // position — which is the reported "caret stops a third of the way down".
+    for (const step of [0, 60, 120, 180, 240, 300, 320, 330]) {
+      place(300 + step)
+      tick()
+      const absolute = Number.parseFloat(caret().style.top) + carriedY(caret())
+      expect(absolute).toBeCloseTo(300 + step + offsetInComposer, 1)
+    }
   })
 })
