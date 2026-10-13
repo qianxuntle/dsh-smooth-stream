@@ -140,7 +140,14 @@ describe('native sent-bubble flight', () => {
     expect(frames[0]).toMatchObject({ left: '0px', top: '200px', width: '736px', height: '60px' })
     expect(frames.at(-1)).toMatchObject({ left: '640px', top: '20px', width: '60px', height: '36px' })
     expect(frames.at(-1)?.borderRadius).toBe('18px')
-    expect(frames.every(frame => frame.easing === undefined && frame.opacity === 1)).toBe(true)
+    expect(frames.every(frame => frame.easing === undefined)).toBe(true)
+    // Opaque for the whole flight, then a dissolve across the same window in
+    // which the bubble appears: a hard cut on the final frame only reads as
+    // seamless when the capsule lands pixel-identical, which it cannot guarantee.
+    const beforeReveal = frames.filter(frame => (frame.offset ?? 0) <= 0.86)
+    expect(beforeReveal).toHaveLength(56)
+    expect(beforeReveal.every(frame => frame.opacity === 1)).toBe(true)
+    expect(frames.at(-1)?.opacity).toBe(0)
     expect(frames.every(frame => frame.clipPath === undefined && frame.transform === undefined)).toBe(true)
     expect(calls[0]?.options).toMatchObject({ duration: 520, easing: 'linear' })
     expect(calls[1]?.frames).toMatchObject([{ opacity: 0, offset: 0 },

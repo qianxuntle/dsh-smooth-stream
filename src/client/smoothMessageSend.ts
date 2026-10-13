@@ -190,10 +190,31 @@ function phaseAtWidth(sampleAt: (time: number) => FlightSample, width: number, f
   return Math.max(0, Math.min(1, (lo + hi) / 2))
 }
 
+/**
+ * Capsule opacity: opaque for the whole flight, then a linear dissolve across the
+ * same window in which the native bubble appears.
+ *
+ * The demo's three handoffs (repro/bubble-path-demo.html) are a hard `cut`, a
+ * `crossfade` whose composite dips to 0.75, and this one. A cut only reads as
+ * seamless when the capsule's last frame is pixel-identical to the bubble, so any
+ * residue — a reflowed line, a radius the ghost did not copy, a different paint —
+ * shows up as the bubble snapping into place one frame after the flight looked
+ * finished. Dissolving the capsule over a bubble that is already fully opaque
+ * keeps the composite at 1 and carries no step.
+ *
+ * `phase` continues an interrupted flight, so a retarget mid-dissolve keeps the
+ * opacity it had reached instead of flashing back to opaque.
+ */
+export function ghostOpacityAt(time: number, phase: number, revealAt = SEND_REVEAL_OFFSET): number {
+  const absolute = phase + (1 - phase) * time
+  if (absolute <= revealAt) return 1
+  return Math.max(0, 1 - (absolute - revealAt) / (1 - revealAt))
+}
+
 /** Animate the visible box itself so its text cannot lag behind a separate clip. */
 function funnelFrames(
   sampleAt: (time: number) => FlightSample,
-  anchorRect: DOMRect, cornerRadius: number,
+  anchorRect: DOMRect, cornerRadius: number, phase: number,
 ): Keyframe[] {
   const frames: Keyframe[] = []
   for (let i = 0; i <= FRAME_SAMPLES; i++) {
@@ -206,7 +227,7 @@ function funnelFrames(
       width: `${rounded(sample.width)}px`,
       height: `${rounded(sample.height)}px`,
       borderRadius: `${rounded(cornerRadius)}px`,
-      opacity: 1,
+      opacity: ghostOpacityAt(time, phase),
     })
   }
   return frames
@@ -296,9 +317,12 @@ function wrapWidthAt(sample: FlightSample, time: number, plan: WrapPlan | undefi
   return Math.max(0, Math.min(width, sample.width))
 }
 
-function revealFrames(phase: number, revealAt = SEND_REVEAL_OFFSET): Keyframe[] {
+export function revealFrames(phase: number, revealAt = SEND_REVEAL_OFFSET): Keyframe[] {
   const revealOffset = (revealAt - phase) / (1 - phase)
-  const startOpacity = phase < revealAt ? 0 : Math.min(1, (phase - revealAt) / (1 - revealAt))
+  // The bubble is fully opaque the instant the capsule starts dissolving: the
+  // opaque capsule covers it until then, so there is nothing to fade from, and
+  // the two never blend (a crossfade would dip the composite to 0.75).
+  const startOpacity = phase < revealAt ? 0 : 1
   const frames: Keyframe[] = [{ opacity: startOpacity, offset: 0 }]
   if (revealOffset > 0 && revealOffset < 1) frames.push({ opacity: 0, offset: revealOffset })
   frames.push({ opacity: 1, offset: 1 })
@@ -371,7 +395,7 @@ function startMotion(
   // below takes over from here on the first frame.
   layoutText(label, fromWidth, paint)
   let active = true
-  const frames = funnelFrames(sampleAt, anchorRect, cornerRadius)
+  const frames = funnelFrames(sampleAt, anchorRect, cornerRadius, phase)
   const textNode = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')
   const wrapPlan = textNode === null ? undefined
     : measureWrap(textNode, paint, anchor, fromWidth, target.width)
