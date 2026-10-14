@@ -452,7 +452,16 @@ function isSurfaceCacheValid(port: HTMLElement, cache: SurfaceCacheRecord): bool
   if (flow.children.length !== cache.childCount) return false
   if (flow.firstElementChild !== cache.firstElement) return false
   if (flow.lastElementChild !== cache.lastElement) return false
-  if (cache.surfaces.some(surface => !port.contains(surface))) return false
+  // A detached surface is already covered structurally: a removal is a
+  // child-list change on the flow, which bumps the revision, and any wholesale
+  // replacement moves the child count or the first/last child. Probing every
+  // surface with `contains()` here cost one DOM call per row on EVERY
+  // resolution of this list - 1200 rows x several resolutions per frame, ~4ms of
+  // the streaming frame on the 1200-row harness - for a case these cheap checks
+  // and the flow observer already catch. The tail probe keeps the fast path
+  // honest for the row that actually moves.
+  const tail = cache.surfaces.at(-1)
+  if (tail !== undefined && !port.contains(tail)) return false
 
   return true
 }
@@ -550,6 +559,63 @@ function setShift(element: HTMLElement, px: number): void {
     return
   }
   setDirectShift(element, px)
+}
+
+/**
+ * The compensating shift only has to be painted where it can be seen: the tail
+ * the reader is watching. Rows above that window are thousands of pixels out of
+ * view, so their transform changes no pixel - but every one of them used to
+ * carry `will-change: transform` as well, which promoted the whole conversation
+ * to composited layers. On the 1200-row harness that is 1200 layers and ~14ms
+ * added to every streaming frame (7.0ms -> 20.7ms average), growing linearly
+ * with conversation length: the frame drop a long conversation shows. The walk
+ * is bounded by the heights it measures, so a frame costs the visible row count,
+ * not the transcript length.
+ */
+const FOLLOW_SHIFT_WINDOW_MAX_ROWS = 80
+const FOLLOW_SHIFT_WINDOW_VIEWPORT_FACTOR = 1.5
+/** Surfaces currently carrying a transform and its layer hint, per port. */
+const followShiftWindows = new WeakMap<HTMLElement, HTMLElement[]>()
+
+function shiftWindowOf(port: HTMLElement, surfaces: readonly HTMLElement[]): HTMLElement[] {
+  const viewport = port.clientHeight
+  // No measurable scrollport (jsdom, a detached transcript): keep the bounded
+  // tail set, so "a shifted row carries the hint" still holds for the fixtures.
+  if (!Number.isFinite(viewport) || viewport <= 0) {
+    return surfaces.slice(-FOLLOW_SHIFT_WINDOW_MAX_ROWS)
+  }
+  const budget = viewport * FOLLOW_SHIFT_WINDOW_VIEWPORT_FACTOR
+  const window: HTMLElement[] = []
+  let covered = 0
+  for (let index = surfaces.length - 1; index >= 0; index -= 1) {
+    if (window.length >= FOLLOW_SHIFT_WINDOW_MAX_ROWS) break
+    const surface = surfaces[index]!
+    window.push(surface)
+    covered += Math.max(0, surface.getBoundingClientRect().height)
+    if (covered >= budget) break
+  }
+  window.reverse()
+  return window
+}
+
+/**
+ * Paint `shift` across the visible tail and take the transform back off the rows
+ * that just left the window. Both directions follow the tracked window, so a
+ * frame touches the rows that moved instead of every row in the conversation.
+ * A row that scrolls back into view is re-shifted on that frame, and the release
+ * paths still sweep every surface, so nothing is left displaced.
+ */
+function applyShiftWindow(port: HTMLElement, surfaces: readonly HTMLElement[], shift: number): void {
+  const next = shiftWindowOf(port, surfaces)
+  const nextSet = new Set(next)
+  const previous = followShiftWindows.get(port)
+  if (previous !== undefined) {
+    for (const surface of previous) {
+      if (!nextSet.has(surface)) setShift(surface, 0)
+    }
+  }
+  for (const surface of next) setShift(surface, shift)
+  followShiftWindows.set(port, next)
 }
 
 function turnStatusOf(port: HTMLElement): HTMLElement | null {
@@ -808,14 +874,20 @@ function completionSettleGuardsPort(port: HTMLElement): boolean {
 function readingAnchorOf(port: HTMLElement): HTMLElement | null {
   const flow = flowElementOf(port)
   if (flow === null) return null
-  let anchor: HTMLElement | null = null
-  for (const child of flow.children) {
+  // The anchor is the LAST assistant (or think-bearing) row, so walk from the
+  // tail and stop at the first hit. The forward scan this replaces probed every
+  // row of the conversation with `child.querySelector('[data-variant="think"]')`
+  // on every frame of the follow - 1200 DOM queries per frame on the 1200-row
+  // harness, the largest single cost in the streaming CPU profile (15% of the
+  // frame), for an answer that is almost always the last row.
+  const children = flow.children
+  for (let index = children.length - 1; index >= 0; index -= 1) {
+    const child = children[index]
     if (!(child instanceof HTMLElement)) continue
-    if (child.getAttribute('data-chat-flow-kind') === 'assistant' || child.querySelector('[data-variant="think"]') !== null) {
-      anchor = child
-    }
+    if (child.getAttribute('data-chat-flow-kind') === 'assistant'
+      || child.querySelector('[data-variant="think"]') !== null) return child
   }
-  return anchor ?? shiftSurfacesOf(port).at(-1) ?? null
+  return shiftSurfacesOf(port).at(-1) ?? null
 }
 
 /**
@@ -1472,7 +1544,7 @@ function applyVisual(
       anchorDeltaPx: measureAnchorDeltaForTelemetry(port),
       remainingRevealChars: followRemainingRevealChars,
     })
-    for (const surface of surfaces) setShift(surface, 0)
+    applyShiftWindow(port, surfaces, 0)
     FrameCoordinator.forDocument().markLayoutDirty()
     return contentHeight
   }
@@ -1542,7 +1614,7 @@ function applyVisual(
       reservePx: 0,
       velocityPxPerSec: 0,
     })
-    for (const surface of surfaces) setShift(surface, 0)
+    applyShiftWindow(port, surfaces, 0)
     followLastShiftPx.set(port, 0)
     const status = turnStatusOf(port)
     if (status !== null) setShift(status, 0)
@@ -1665,7 +1737,7 @@ function applyVisual(
     anchorDeltaPx: followTerminalPhases.has(port) ? measureAnchorDeltaForTelemetry(port) : null,
     remainingRevealChars: followRemainingRevealChars,
   })
-  for (const surface of surfaces) setShift(surface, shift)
+  applyShiftWindow(port, surfaces, shift)
   const status = turnStatusOf(port)
   if (status !== null) setShift(status, 0)
   // This pass wrote layout-affecting state (padding, min-height, an owned
@@ -1682,6 +1754,8 @@ function clearMotion(port: HTMLElement): void {
   for (const surface of shiftSurfacesOf(port)) setShift(surface, 0)
   const status = turnStatusOf(port)
   if (status !== null) setShift(status, 0)
+  // The release swept every surface, so the tracked window is stale.
+  followShiftWindows.delete(port)
 }
 
 function clearVisual(port: HTMLElement): void {
@@ -1714,6 +1788,7 @@ function finishAtNaturalFloor(
   // just left.
   followTerminalPhases.set(port, 'natural')
   followCompletionGrowthCredit.delete(port)
+  followShiftWindows.delete(port)
   followTraceUntilMs = Math.max(followTraceUntilMs, performance.now() + 10000)
   followTrace('finish-enter', { sh: hostShOf(port), st: Math.round(port.scrollTop), pad: Math.round(flowPadOf(port)), retain: retainCompositor })
   const surfaces = shiftSurfacesOf(port)
@@ -2120,7 +2195,7 @@ export function useConversationFollow(
         const target = Math.min(current + remainder, Math.max(0, limit - FOLLOW_PAINT_GUARD_PX))
         raise = target - current
         if (raise > 0) {
-          for (const surface of surfaces) setShift(surface, current + raise)
+          applyShiftWindow(host, surfaces, current + raise)
           followLastShiftPx.set(host, current + raise)
           animatedH = Math.max(0, animatedH - raise)
         }
@@ -2301,7 +2376,13 @@ export function useConversationFollow(
       }
       if (typeof ResizeObserver !== 'undefined') {
         resize = new ResizeObserver(() => {
-          invalidateSurfaceCache(port)
+          // A resize is not a structural change. Bumping the revision here made
+          // the surface list rebuild on every streaming frame, because the
+          // followed flow resizes as its content grows: three O(all rows) DOM
+          // walks per frame (querySelectorAll, a closest() per row, a
+          // querySelector per child) for a list that had not moved. The list is
+          // validated against the flow's children on every read, and a real
+          // child-list transaction is caught by the flow observer below.
           restoreBeforePaint()
         })
         resize.observe(port)
@@ -2316,8 +2397,17 @@ export function useConversationFollow(
       if (typeof MutationObserver !== 'undefined') {
         const flow = flowElementOf(port)
         if (flow !== null) {
-          mutations = new MutationObserver(() => {
-            invalidateSurfaceCache(port)
+          mutations = new MutationObserver(records => {
+            // Only the flow's OWN children can change the surface list. The
+            // streamed text grows inside the tail row, and treating that as a
+            // structural change rebuilt the whole surface array on every commit:
+            // a 1200-row transcript paid three O(all rows) DOM walks inside the
+            // frame budget (~5.6ms/frame on the 1200-row harness) for a list
+            // that had not moved.
+            if (records.some(record => record.target === flow
+              && (record.addedNodes.length > 0 || record.removedNodes.length > 0))) {
+              invalidateSurfaceCache(port)
+            }
             restoreBeforePaint()
           })
           mutations.observe(flow, { childList: true, subtree: true })

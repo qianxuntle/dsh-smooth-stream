@@ -73,6 +73,34 @@ const schedulers = new WeakMap<Document, Scheduler>()
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 /**
+ * Resolved root colour, memoised per element and invalidated by the document's
+ * appearance signature.
+ *
+ * `getComputedStyle(root).color` is not a cheap read: it forces a style
+ * recalculation of the document, and the controller re-armed it on EVERY commit
+ * (the deactivate path restores the inline variable, so the next commit resolves
+ * it again). On a 300-turn conversation that is a full-document recalc several
+ * times a second - 12.8% of the streaming frame in the 1200-row CPU profile,
+ * plus the style/layout work it forces downstream. The document's appearance
+ * attributes are the only thing that can change the answer, so they are the key.
+ */
+const rootColorCache = new WeakMap<HTMLElement, { signature: string; color: string }>()
+
+function appearanceSignature(root: HTMLElement): string {
+  const html = root.ownerDocument.documentElement
+  return `${html.className}|${html.getAttribute('data-theme') ?? ''}|${html.getAttribute('data-color-scheme') ?? ''}|${html.getAttribute('data-appearance') ?? ''}`
+}
+
+function rootColorOf(win: Window, root: HTMLElement): string {
+  const signature = appearanceSignature(root)
+  const cached = rootColorCache.get(root)
+  if (cached !== undefined && cached.signature === signature) return cached.color
+  const color = win.getComputedStyle(root).color || 'currentColor'
+  rootColorCache.set(root, { signature, color })
+  return color
+}
+
+/**
  * Hot-path counters for the streaming benchmark. Increments only — this is the
  * evidence that the per-frame pass count collapsed, not a control input.
  */
@@ -433,7 +461,7 @@ export class LogarithmicFadeController {
   private ensureRootColor(): void {
     if (this.rootColorSet) return
     const win = this.scheduler.window
-    const color = win.getComputedStyle(this.root).color || 'currentColor'
+    const color = rootColorOf(win, this.root)
     this.originalRootColor = {
       value: this.root.style.getPropertyValue(COLOR_PROPERTY),
       priority: this.root.style.getPropertyPriority(COLOR_PROPERTY),

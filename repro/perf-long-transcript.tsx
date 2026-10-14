@@ -176,6 +176,9 @@ interface FrameCallbackCensus {
   total: number
   byOrigin: Record<string, number>
   byName: Record<string, number>
+  /** Executed-callback wall time in ms, so a frame can be attributed. */
+  msByOrigin: Record<string, number>
+  msByName: Record<string, number>
 }
 
 /** One per-second census of the completion tail. */
@@ -192,6 +195,8 @@ interface CensusAccumulator {
   total: number
   byOrigin: Map<string, number>
   byName: Map<string, number>
+  msByOrigin: Map<string, number>
+  msByName: Map<string, number>
 }
 
 let activeCensus: CensusAccumulator | null = null
@@ -227,23 +232,29 @@ const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window)
 const nativeCancelAnimationFrame = window.cancelAnimationFrame.bind(window)
 
 /**
- * Count executed rAF callbacks per frame origin. Counting is O(1) per executed
- * callback; the only added cost is one wrapper closure per registration, plus a
- * stack capture for anonymous callbacks registered while a census is open.
+ * Count executed rAF callbacks per frame origin, and time them. Counting is O(1)
+ * per executed callback; the only added cost is one wrapper closure per
+ * registration, plus a stack capture for anonymous callbacks registered while a
+ * census is open. The timing is what separates "the engine costs this frame" from
+ * "the engine merely runs every frame".
  */
 function patchedRequestAnimationFrame(callback: FrameRequestCallback): number {
   const origin = classifyFrameCallback(callback as TaggedFrameCallback)
   const name = callback.name === '' ? origin : callback.name
   return nativeRequestAnimationFrame((time: number) => {
     const census = activeCensus
+    const started = census === null ? 0 : performance.now()
+    callback(time)
     if (census !== null) {
+      const elapsed = performance.now() - started
       census.total += 1
       const originCount = census.byOrigin.get(origin) ?? 0
       census.byOrigin.set(origin, originCount + 1)
       const nameCount = census.byName.get(name) ?? 0
       census.byName.set(name, nameCount + 1)
+      census.msByOrigin.set(origin, (census.msByOrigin.get(origin) ?? 0) + elapsed)
+      census.msByName.set(name, (census.msByName.get(name) ?? 0) + elapsed)
     }
-    callback(time)
   })
 }
 
@@ -431,7 +442,8 @@ function closeFrameWindow(key: FrameWindowKey): void {
 }
 
 function openCensus(windowMs: number, assign: (census: FrameCallbackCensus) => void): void {
-  const accumulator: CensusAccumulator = { total: 0, byOrigin: new Map(), byName: new Map() }
+  const accumulator: CensusAccumulator = { total: 0, byOrigin: new Map(), byName: new Map(),
+    msByOrigin: new Map(), msByName: new Map() }
   activeCensus = accumulator
   scheduleLater(windowMs, () => {
     if (activeCensus === accumulator) activeCensus = null
@@ -440,9 +452,13 @@ function openCensus(windowMs: number, assign: (census: FrameCallbackCensus) => v
       total: accumulator.total,
       byOrigin: Object.fromEntries(accumulator.byOrigin),
       byName: Object.fromEntries(accumulator.byName),
+      msByOrigin: Object.fromEntries([...accumulator.msByOrigin].map(([key, value]) => [key, roundMs(value)])),
+      msByName: Object.fromEntries([...accumulator.msByName].map(([key, value]) => [key, roundMs(value)])),
     })
   })
 }
+
+const roundMs = (value: number): number => Math.round(value * 100) / 100
 
 function stopProducer(): void {
   if (producerTimer === null) return
