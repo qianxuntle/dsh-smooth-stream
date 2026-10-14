@@ -4,6 +4,13 @@
  * The demo moves the capsule's right edge with one timing curve, then derives
  * its visible width from the left edge of an arc. Its played scene keeps the
  * vertical transform on the chord while the arc controls the horizontal edge.
+ *
+ * The demo's own scene is a short hop (its composer sits right under the bubble,
+ * so the chord is mostly horizontal). Real sends are not: the composer is at the
+ * bottom of the transcript and the bubble lands well above it, which makes the
+ * chord mostly vertical and the arc's handles travel past the bubble's left
+ * edge. Both places below keep the capsule honest about the width it lands in -
+ * see `innerArc` and `createSendFlight`.
  */
 
 export const SEND_FLIGHT_MS = 520
@@ -108,12 +115,25 @@ function innerArc(from: Point, to: Point): (progress: number) => Point {
   const endAngle = angle - beta
   const handle = beta < 1e-6 ? length / 3
     : (2 / 3) * length * Math.tan(beta / 2) / Math.sin(beta)
+  // Only this curve's x is read by the caller: it is the capsule's left edge, and
+  // its width is (right edge - x). The handle length grows with the whole chord,
+  // not with its horizontal span, so a chord that is mostly vertical - the
+  // composer at the bottom of a long transcript, the bubble landing far above it -
+  // throws both handles hundreds of pixels past the bubble's left edge. The arc
+  // itself still ends on target, but for most of the flight x has passed the edge
+  // it is landing on, which collapses the capsule far below the width of the
+  // bubble it is about to hand the text to and squeezes a long message into a
+  // column that bubble never has. Keeping the handles inside the endpoints' span
+  // makes the horizontal edge monotone, so the width can only travel from the
+  // composer's to the bubble's.
+  const lowX = Math.min(from.x, to.x), highX = Math.max(from.x, to.x)
+  const within = (value: number): number => Math.min(highX, Math.max(lowX, value))
   const c1 = {
-    x: from.x + handle * Math.cos(startAngle),
+    x: within(from.x + handle * Math.cos(startAngle)),
     y: from.y + handle * Math.sin(startAngle),
   }
   const c2 = {
-    x: to.x - handle * Math.cos(endAngle),
+    x: within(to.x - handle * Math.cos(endAngle)),
     y: to.y - handle * Math.sin(endAngle),
   }
   const cubic = (u: number): Point => {
@@ -156,6 +176,17 @@ export function createSendFlight(
   const heightAt = monotoneHeight(from.height, target.height)
   const dx = from.right - target.right
   const dy = from.top - target.top
+  // The landing box is the width this flight has to end on. The bubble is already
+  // painted at that width while the capsule is still in the air, so a frame below
+  // it reads as the user's own message squeezed into a column it never has. The
+  // clamped arc above keeps every frame at or above it - the horizontal edge can
+  // never pass the edge it lands on - which also leaves a resumed flight (echo row
+  // out, durable row in) free to grow into a bubble wider than the capsule it
+  // inherited, instead of snapping to it.
+  // The ceiling is the widest box the flight may paint: the one it started from,
+  // or that same landing width once a retarget has to grow into it.
+  const landing = Math.max(0, target.right - target.left)
+  const ceiling = Math.max(boxWidth, landing)
   return time => {
     const progress = sendFlightEase(time)
     const point = path(progress)
@@ -163,10 +194,14 @@ export function createSendFlight(
     const ty = dy * (1 - progress)
     // These are the demo's played-scene equations. The box's right edge moves
     // with tx; the arc supplies its left edge, so width is their difference.
-    const width = target.right + tx - point.x
+    const right = target.right + tx
+    const width = Math.max(0, Math.min(ceiling, right - point.x))
     return {
-      x: point.x, y: target.top + ty,
-      width: Math.max(0, Math.min(boxWidth, width)),
+      // The left edge is what the width leaves behind the right edge, so the two
+      // can never disagree about where the box is (the demo derives it the same
+      // way in its non-arc scene).
+      x: right - width, y: target.top + ty,
+      width,
       height: heightAt(progress),
       tx, ty, progress,
     }

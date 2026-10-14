@@ -237,6 +237,50 @@ describe('native sent-bubble flight', () => {
     expect(Number.parseFloat(visualFrames().at(-1)!.width!)).toBeLessThan(736 * 0.5)
   })
 
+  it('keeps a long message at its bubble width while the capsule flies up the column', async () => {
+    // The shape a real send has and the demo's short hop does not: the composer
+    // sits at the bottom of the column and a tall bubble lands far above it, so
+    // the chord is mostly vertical. The arc's handles then point past the
+    // bubble's left edge, and since the visible width is (right edge - that
+    // edge), the capsule used to collapse to 281px against a 477px bubble and
+    // squeeze the whole message for the rest of the flight.
+    const rig = scene()
+    document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect =
+      () => box(736, 70, 700, 98)
+    await rig.add('echo', '很长的消息'.repeat(60), false, 477.36, 570)
+    const widths = visualFrames().map(frame => Number.parseFloat(frame.width!))
+    expect(widths[0]).toBeCloseTo(736, 6)
+    expect(widths.at(-1)).toBeCloseTo(477.36, 6)
+    // The bubble is already painted at 477.36 while the capsule is in the air, so
+    // no frame of the flight may be narrower than it.
+    expect(Math.min(...widths)).toBeCloseTo(477.36, 6)
+    expect(widths.every((width, index) => index === 0 || width <= widths[index - 1]! + 0.01))
+      .toBe(true)
+  })
+
+  it('grows the capsule back into a durable bubble wider than the one it carries', async () => {
+    // The echo row and the durable row need not agree on width. A resumed flight
+    // inherits the capsule's visible width, and using that as the ceiling left it
+    // unable to reach a wider durable bubble: it landed 157px short and the real
+    // bubble then jumped open under it.
+    const rig = scene()
+    document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect =
+      () => box(736, 70, 700, 98)
+    const message = '很长的消息'.repeat(60)
+    const echo = await rig.add('echo', message, false, 260, 570)
+    const ghost = visual()
+    ghost.getBoundingClientRect = () => box(400, 600, 300, 400)
+    calls[0]!.animation.currentTime = 260
+    echo.remove()
+    await rig.add('user', message, false, 477.36, 570)
+    const widths = (calls[2]?.frames ?? []).map(frame => Number.parseFloat(frame.width!))
+    expect(widths[0]).toBeCloseTo(400, 6)
+    expect(widths.at(-1)).toBeCloseTo(477.36, 6)
+    expect(Math.max(...widths)).toBeCloseTo(477.36, 6)
+    expect(widths.every((width, index) => index === 0 || width >= widths[index - 1]! - 0.01))
+      .toBe(true)
+  })
+
   it('preserves an attachment-only row without inventing a bubble', async () => {
     const rig = scene()
     const echo = await rig.add('echo', '', true)
