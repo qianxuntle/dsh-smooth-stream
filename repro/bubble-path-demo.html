@@ -712,8 +712,8 @@ function geometryAt(t, mode) {
     return { x: G.boxLeft + G.fromW + tx - w, y: G.boxTop + ty, w, h, tx, ty, q: 1 - rem }
   }
   const p = fixProgress(t)
-  const tx = G.dx0 * (1 - p), ty = G.dy0 * (1 - p)
   const pt = G.path.at(p)
+  const tx = G.dx0 * (1 - p), ty = pt.y - G.boxTop
   return {
     x: pt.x, y: pt.y,
     w: G.boxLeft + G.fromW + tx - pt.x,

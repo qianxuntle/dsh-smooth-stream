@@ -75,6 +75,14 @@ afterEach(() => {
 })
 
 describe('native sent-bubble flight', () => {
+  it('positions the conversation flow before the first send and restores it on disposal', () => {
+    const rig = scene()
+    expect(rig.flow.style.position).toBe('relative')
+    dispose?.()
+    dispose = undefined
+    expect(rig.flow.style.position).toBe('')
+  })
+
   it('drops the first centered composer into its bottom slot, then leaves later sends alone', async () => {
     let frame: FrameRequestCallback | undefined
     let requested = 0
@@ -162,7 +170,8 @@ describe('native sent-bubble flight', () => {
     expect(frames.map(frame => frame.offset)).toEqual(
       Array.from({ length: 65 }, (_, index) => index / 64))
     const half = frames[32]!
-    expect(Number.parseFloat(half.top!)).toBeLessThan((200 + 20) / 2)
+    // The inward arc lingers near the composer vertically before rising.
+    expect(Number.parseFloat(half.top!)).toBeGreaterThan((200 + 20) / 2)
     const widths = frames.map(frame => Number.parseFloat(frame.width!))
     expect(widths[0]).toBe(736)
     expect(widths.at(-1)).toBe(60)
@@ -170,6 +179,19 @@ describe('native sent-bubble flight', () => {
   })
 
   it('starts long text at composer width and lands at bubble width without translating it', async () => {
+    // JSDOM has no line geometry. Supply line counts so this checks the wrap
+    // transition that Chromium uses during a real long-message flight.
+    vi.spyOn(document, 'createRange').mockImplementation(() => {
+      let selected: HTMLElement | undefined
+      return {
+        selectNodeContents(node: HTMLElement) { selected = node },
+        getClientRects() {
+          const width = Number.parseFloat(selected?.style.width ?? '1')
+          return Array.from({ length: Math.ceil(3000 / width) }, () => ({ height: 16 }))
+        },
+        detach() {},
+      } as unknown as Range
+    })
     let nextFrame: FrameRequestCallback | undefined
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
       nextFrame = callback; return 1
@@ -183,10 +205,56 @@ describe('native sent-bubble flight', () => {
     expect(text.style.width).toBe('736px')
     expect(text.style.transform).toBe('')
     expect(text.style.whiteSpace).toBe(getComputedStyle(echo.querySelector('.host_bubble')!).whiteSpace)
-    calls[0]!.animation.currentTime = 520
-    nextFrame?.(performance.now())
+    const startedAt = performance.now()
+    for (let index = 0; index <= 26; index += 1) nextFrame?.(startedAt + index * 20)
     expect(text.style.width).toBe('200px')
     expect(visualFrames().at(-1)).toMatchObject({ width: '200px', height: '200px' })
+  })
+
+  it('does not skip the flight when a long Host task blocks one frame', async () => {
+    let nextFrame: FrameRequestCallback | undefined
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      nextFrame = callback; return 1
+    })
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    const rig = scene()
+    await rig.add('echo')
+    const now = performance.now()
+    nextFrame?.(now)
+    nextFrame?.(now + 250)
+    expect(calls[0]!.animation.currentTime).toBe(20)
+    expect(visual()).not.toBeNull()
+  })
+
+  it('skips range-based wrap measurement when the native bubble is one line', async () => {
+    const measure = vi.spyOn(document, 'createRange')
+    const rig = scene()
+    await rig.add('echo', '性能测试：请只回复完成', false, 200, 18)
+    const ghost = visual()
+    const label = ghost.querySelector<HTMLElement>('[data-smooth-funnel-label]')!
+    const boxFrames = calls.find(call => call.element === ghost)?.frames ?? []
+    const textFrames = calls.find(call => call.element === label)?.frames ?? []
+    expect(boxFrames[0]?.transform).toContain('translate3d(')
+    expect(boxFrames[0]?.transform).toContain('translate3d(-500px, 180px, 0)')
+    expect(boxFrames[0]?.left).toBeUndefined()
+    expect(boxFrames[0]?.width).toBeUndefined()
+    expect(textFrames[0]?.transform).toContain('scale(')
+    expect(label.style.transformOrigin).toBe('top left')
+    expect(ghost.style.willChange).toBe('transform, opacity')
+    expect(measure).not.toHaveBeenCalled()
+  })
+
+  it('keeps the composer origin when a one-line echo is replaced before its first painted frame', async () => {
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    const rig = scene()
+    const echo = await rig.add('echo', '动画录制测试', false, 200, 18)
+    const ghost = visual()
+    echo.remove()
+    await rig.add('user', '动画录制测试', false, 200, 18)
+    expect(visual()).toBe(ghost)
+    const retargetFrames = calls.filter(call => call.element === ghost).at(-1)?.frames ?? []
+    expect(retargetFrames[0]?.transform).toContain('translate3d(-500px, 180px, 0)')
   })
 
   it('retargets the same capsule from its actual visible box when the durable row arrives', async () => {

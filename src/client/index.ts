@@ -16,6 +16,7 @@ import { SmoothStreamPluginsPage } from './SmoothStreamPluginsPage.tsx'
 import { installSmoothInputCursor } from './smoothInputCursor.ts'
 import { installSmoothMessageSend } from './smoothMessageSend.ts'
 import { installTableHoverStability } from './tableHoverStability.ts'
+import { installLongTranscriptContainment } from './longTranscriptContainment.ts'
 
 // Exported so the offline verifier can render the built bundle exactly as the
 // two hosts do — the components are the only carriers of the switches, and the
@@ -526,4 +527,5 @@ export function apply(ctx: ClientContext): void {
     'dsh-smooth-stream: smooth message send',
   )
   ctx.effect(installTableHoverStability, 'dsh-smooth-stream: stable table hover geometry')
+  ctx.effect(installLongTranscriptContainment, 'dsh-smooth-stream: long transcript containment')
 }

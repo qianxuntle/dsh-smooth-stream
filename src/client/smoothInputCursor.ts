@@ -25,6 +25,8 @@ const RUNTIME_KEY = '__dshSmoothInputCursorRuntime__'
 const IDLE_ACTIVE_MS = 400
 const DRIFT_POLL_MS = 300
 const TRACKING_SETTLE_MS = 120
+const FOLLOW_QUIET_MS = 500
+const BLINK_MS = 500
 
 interface SmoothCursorRuntime {
   dispose: () => void
@@ -40,19 +42,19 @@ const CSS = [
   `${INPUT_SELECTOR}{caret-color:transparent!important}`,
   '[data-composer-card] textarea::placeholder,[data-question-key] input[type=text]::placeholder{transition:opacity .2s ease}',
   '[data-composer-card] textarea:focus::placeholder,[data-question-key] input[type=text]:focus::placeholder{opacity:.4}',
-  '@keyframes dshCursorBlink{0%,100%{opacity:1}50%{opacity:0}}',
   // 2) The caret itself. Width and height are set per field by the geometry
   //    module; these values are only the fallback for the first frame.
-  `.${CURSOR_CLASS}{position:fixed;pointer-events:none;width:2px;height:1.2em;background:var(--dsw-alias-brand-primary,#4f6ef7);border-radius:1px;z-index:2147483647;animation:dshCursorBlink 1s step-end infinite;transition:left .05s linear,top .02s linear;will-change:left,top}`,
+  `.${CURSOR_CLASS}{position:fixed;pointer-events:none;width:2px;height:1.2em;background:var(--dsw-alias-brand-primary,#4f6ef7);border-radius:1px;z-index:2147483647;transition:left .05s linear,top .02s linear;will-change:left,top}`,
+  `.${CURSOR_CLASS}.dsh-blink-off{opacity:0}`,
   // The transition smooths the caret between characters. While the field itself is
   // moving, that same transition would trail it by a frame or two, so the carry
   // turns it off and restores it once the field comes to rest.
   `.${CURSOR_CLASS}.dsh-tracking{transition:none}`,
   // Switching fields jumps rather than sliding across the page.
   `.${CURSOR_CLASS}.dsh-jump{transition:none!important}`,
-  `.${CURSOR_CLASS}.dsh-active{animation:none!important;opacity:1!important}`,
-  `.${CURSOR_CLASS}.dsh-hidden{animation:none!important;opacity:0!important}`,
-  `@media (prefers-reduced-motion: reduce){.${CURSOR_CLASS}{animation:none;transition:none}}`,
+  `.${CURSOR_CLASS}.dsh-active{opacity:1!important}`,
+  `.${CURSOR_CLASS}.dsh-hidden{opacity:0!important}`,
+  `@media (prefers-reduced-motion: reduce){.${CURSOR_CLASS}{transition:none}}`,
 ].join('\n')
 
 export function installSmoothInputCursor(): () => void {
@@ -74,11 +76,14 @@ export function installSmoothInputCursor(): () => void {
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   let trackingTimer: ReturnType<typeof setTimeout> | undefined
   let driftTimer: ReturnType<typeof setInterval> | undefined
+  let blinkTimer: ReturnType<typeof setInterval> | undefined
+  let lastActivityAt = 0
   let fieldResizeObserver: ResizeObserver | undefined
   let lastSignature: string | undefined
   // The field box the caret is currently drawn against, so a field that moves
   // without an event can be followed by its delta instead of re-measured.
   let lastBox: { left: number; top: number } | undefined
+  let followLastMotionAt: number | undefined
   let trackedX = 0
   let trackedY = 0
 
@@ -93,6 +98,25 @@ export function installSmoothInputCursor(): () => void {
 
   const hideCursor = (): void => {
     if (cursor) cursor.classList.add('dsh-hidden')
+  }
+
+  const startBlink = (): void => {
+    if (blinkTimer !== undefined) return
+    blinkTimer = setInterval(() => {
+      if (!activeField || !cursor) return
+      if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        cursor.classList.remove('dsh-blink-off')
+        return
+      }
+      if (Date.now() - lastActivityAt < BLINK_MS) return
+      cursor.classList.toggle('dsh-blink-off')
+    }, BLINK_MS)
+  }
+
+  const stopBlink = (): void => {
+    if (blinkTimer !== undefined) clearInterval(blinkTimer)
+    blinkTimer = undefined
+    cursor?.classList.remove('dsh-blink-off')
   }
 
   const boxOf = (field: CursorField): { left: number; top: number } => {
@@ -110,6 +134,7 @@ export function installSmoothInputCursor(): () => void {
       activeField = undefined
       lastBox = undefined
       fieldResizeObserver?.disconnect()
+      stopBlink()
       return
     }
     const position = measurePosition(field)
@@ -148,14 +173,14 @@ export function installSmoothInputCursor(): () => void {
    * box is followed by its delta: one rect read and one composited transform, with
    * no re-measure and none of the mirror layout a measure costs.
    */
-  const followTarget = (): void => {
+  const followTarget = (time: number): void => {
     const field = activeField
     if (field === undefined) {
       followFrame = 0
       lastBox = undefined
       return
     }
-    followFrame = requestAnimationFrame(followTarget)
+    followFrame = 0
     const caret = cursor
     if (caret === undefined || caret.classList.contains('dsh-hidden')) {
       lastBox = undefined
@@ -164,6 +189,12 @@ export function installSmoothInputCursor(): () => void {
     const box = boxOf(field)
     const previous = lastBox
     lastBox = box
+    if (previous === undefined || box.left !== previous.left || box.top !== previous.top) {
+      followLastMotionAt = time
+    }
+    if (followLastMotionAt === undefined) followLastMotionAt = time
+    if (time - followLastMotionAt >= FOLLOW_QUIET_MS) return
+    followFrame = requestAnimationFrame(followTarget)
     if (previous === undefined) return
     // Accumulated rather than per frame: the tail of an eased movement travels
     // less than a sub-pixel per frame, and dropping those deltas left the caret a
@@ -185,6 +216,7 @@ export function installSmoothInputCursor(): () => void {
 
   const startFollow = (): void => {
     if (followFrame !== 0) return
+    followLastMotionAt = undefined
     followFrame = requestAnimationFrame(followTarget)
   }
 
@@ -192,25 +224,33 @@ export function installSmoothInputCursor(): () => void {
     if (followFrame !== 0) cancelAnimationFrame(followFrame)
     followFrame = 0
     lastBox = undefined
+    followLastMotionAt = undefined
   }
 
-  const scheduleUpdate = (): void => {
+  const queueUpdate = (): void => {
     if (frame === 0) {
       frame = requestAnimationFrame(() => {
         frame = 0
         updateCursor()
       })
     }
+  }
+
+  const scheduleUpdate = (): void => {
+    queueUpdate()
     // Movement with no event of its own is only visible if something watches for
     // it, and the field is the one thing that moves on its own here.
     startFollow()
     const caret = getCursor()
+    lastActivityAt = Date.now()
+    caret.classList.remove('dsh-blink-off')
     caret.classList.add('dsh-active')
     if (idleTimer !== undefined) clearTimeout(idleTimer)
     idleTimer = setTimeout(() => caret.classList.remove('dsh-active'), IDLE_ACTIVE_MS)
   }
 
   const activateField = (field: CursorField): void => {
+    startBlink()
     if (activeField !== field) {
       const caret = getCursor()
       cancelAnimationFrame(jumpFrame)
@@ -241,6 +281,7 @@ export function installSmoothInputCursor(): () => void {
     fieldResizeObserver?.disconnect()
     if (idleTimer !== undefined) clearTimeout(idleTimer)
     stopFollow()
+    stopBlink()
     hideCursor()
   }
   const onFieldEvent = (event: Event): void => {
@@ -250,6 +291,12 @@ export function installSmoothInputCursor(): () => void {
   }
   const onAnyChange = (): void => {
     if (activeField) scheduleUpdate()
+  }
+  const onScroll = (): void => {
+    // A scroll event gives us its own position update. The send animation is
+    // eventless and still uses followTarget; scrolling does not need to keep
+    // that per-frame layout read alive for another half second.
+    if (activeField) queueUpdate()
   }
   const onLayoutTransitionEnd = (event: Event): void => {
     const field = activeField
@@ -274,7 +321,7 @@ export function installSmoothInputCursor(): () => void {
   document.addEventListener('keydown', onFieldEvent, true)
   document.addEventListener('click', onFieldEvent, true)
   document.addEventListener('selectionchange', onAnyChange)
-  document.addEventListener('scroll', onAnyChange, true)
+  document.addEventListener('scroll', onScroll, true)
   document.addEventListener('transitionend', onLayoutTransitionEnd, true)
   document.addEventListener('transitioncancel', onLayoutTransitionEnd, true)
   window.addEventListener('resize', onAnyChange)
@@ -283,6 +330,10 @@ export function installSmoothInputCursor(): () => void {
   // key event, so poll the signature while a field is active.
   driftTimer = setInterval(() => {
     if (activeField && signatureOf(activeField) !== lastSignature) scheduleUpdate()
+    else if (activeField && followFrame === 0 && lastBox !== undefined) {
+      const box = boxOf(activeField)
+      if (box.left !== lastBox.left || box.top !== lastBox.top) startFollow()
+    }
   }, DRIFT_POLL_MS)
 
   const runtime: SmoothCursorRuntime = {
@@ -294,7 +345,7 @@ export function installSmoothInputCursor(): () => void {
       document.removeEventListener('keydown', onFieldEvent, true)
       document.removeEventListener('click', onFieldEvent, true)
       document.removeEventListener('selectionchange', onAnyChange)
-      document.removeEventListener('scroll', onAnyChange, true)
+      document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('transitionend', onLayoutTransitionEnd, true)
       document.removeEventListener('transitioncancel', onLayoutTransitionEnd, true)
       window.removeEventListener('resize', onAnyChange)
@@ -306,6 +357,7 @@ export function installSmoothInputCursor(): () => void {
       if (idleTimer !== undefined) clearTimeout(idleTimer)
       if (trackingTimer !== undefined) clearTimeout(trackingTimer)
       if (driftTimer !== undefined) clearInterval(driftTimer)
+      stopBlink()
       cursor?.remove()
       cursor = undefined
       style.remove()

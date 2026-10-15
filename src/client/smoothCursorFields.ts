@@ -23,7 +23,7 @@ export const CONTENTEDITABLE_SELECTORS = [
 
 /** Every control whose native caret the smooth caret replaces. */
 export const INPUT_SELECTOR = [
-  'textarea:not(.xterm-helper-textarea)',
+  'textarea:not(.xterm-helper-textarea):not([data-native-caret])',
   ...SUPPORTED_INPUT_TYPES.map(type => `input[type=${type}]`),
   ...CONTENTEDITABLE_SELECTORS,
 ].join(',')
@@ -37,6 +37,7 @@ function isTerminalField(element: Element): boolean {
 
 export function isSupportedField(element: Element): element is CursorField {
   if (isTerminalField(element)) return false
+  if (element.matches('[data-native-caret]')) return false
   if (typeof HTMLTextAreaElement !== 'undefined' && element instanceof HTMLTextAreaElement) return true
   if (typeof HTMLInputElement !== 'undefined' && element instanceof HTMLInputElement) {
     return (SUPPORTED_INPUT_TYPES as readonly string[]).includes((element.type || 'text').toLowerCase())

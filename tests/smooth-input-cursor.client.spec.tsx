@@ -156,4 +156,46 @@ describe('smooth input cursor', () => {
       expect(absolute).toBeCloseTo(300 + step + offsetInComposer, 1)
     }
   })
+
+  it('stops reading a stationary composer each frame and resumes after an eventless move', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    place(300)
+    dispose = installSmoothInputCursor()
+    composer().focus()
+    composer().dispatchEvent(new FocusEvent('focus', { bubbles: true }))
+    tick(0)
+    const offset = Number.parseFloat(caret().style.top) + carriedY(caret()) - 300
+    tick(501)
+    expect(frames).toHaveLength(0)
+
+    document.dispatchEvent(new Event('scroll'))
+    expect(frames).toHaveLength(1)
+    tick(520)
+    expect(frames).toHaveLength(0)
+
+    place(380)
+    vi.advanceTimersByTime(300)
+    expect(frames.length).toBeGreaterThan(0)
+    tick(550)
+    expect(Number.parseFloat(caret().style.top) + carriedY(caret()))
+      .toBeCloseTo(380 + offset, 1)
+    vi.useRealTimers()
+  })
+
+  it('blinks at timer intervals and shows the caret immediately on input', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    place(300)
+    dispose = installSmoothInputCursor()
+    composer().focus()
+    composer().dispatchEvent(new FocusEvent('focus', { bubbles: true }))
+    tick(0)
+
+    vi.advanceTimersByTime(500)
+    expect(caret().classList.contains('dsh-blink-off')).toBe(true)
+    vi.advanceTimersByTime(500)
+    expect(caret().classList.contains('dsh-blink-off')).toBe(false)
+    composer().dispatchEvent(new Event('input', { bubbles: true }))
+    expect(caret().classList.contains('dsh-blink-off')).toBe(false)
+    vi.useRealTimers()
+  })
 })

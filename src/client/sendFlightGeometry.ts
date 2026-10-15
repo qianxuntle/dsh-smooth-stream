@@ -2,8 +2,8 @@
  * Geometry of the green scene in repro/bubble-path-demo.html.
  *
  * The demo moves the capsule's right edge with one timing curve, then derives
- * its visible width from the left edge of an arc. Its played scene keeps the
- * vertical transform on the chord while the arc controls the horizontal edge.
+ * its visible width from the left edge of an arc. The visible top-left corner
+ * follows that same arc on both axes.
  *
  * The demo's own scene is a short hop (its composer sits right under the bubble,
  * so the chord is mostly horizontal). Real sends are not: the composer is at the
@@ -175,7 +175,6 @@ export function createSendFlight(
   const path = innerArc({ x: from.left, y: from.top }, { x: target.left, y: target.top })
   const heightAt = monotoneHeight(from.height, target.height)
   const dx = from.right - target.right
-  const dy = from.top - target.top
   // The landing box is the width this flight has to end on. The bubble is already
   // painted at that width while the capsule is still in the air, so a frame below
   // it reads as the user's own message squeezed into a column it never has. The
@@ -191,7 +190,7 @@ export function createSendFlight(
     const progress = sendFlightEase(time)
     const point = path(progress)
     const tx = dx * (1 - progress)
-    const ty = dy * (1 - progress)
+    const ty = point.y - target.top
     // These are the demo's played-scene equations. The box's right edge moves
     // with tx; the arc supplies its left edge, so width is their difference.
     const right = target.right + tx
@@ -200,7 +199,7 @@ export function createSendFlight(
       // The left edge is what the width leaves behind the right edge, so the two
       // can never disagree about where the box is (the demo derives it the same
       // way in its non-arc scene).
-      x: right - width, y: target.top + ty,
+      x: right - width, y: point.y,
       width,
       height: heightAt(progress),
       tx, ty, progress,

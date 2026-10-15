@@ -22,6 +22,18 @@ function monotoneNonIncreasing(values: number[]): boolean {
 }
 
 describe('send flight width', () => {
+  it('moves the visible top-left corner along the arc instead of the straight chord', () => {
+    const from: FlightBox = { left: 440.5, top: 692, right: 1112.5, width: 672, height: 98 }
+    const target: FlightBox = { left: 857.94, top: 600, right: 1096.5, width: 238.56, height: 42 }
+    const flight = createSendFlight(from, target, from.width)
+    const middle = flight(0.5)
+    const chordY = target.top + (from.top - target.top) * (1 - middle.progress)
+    expect(flight(0).y).toBeCloseTo(from.top, 6)
+    expect(flight(1).y).toBeCloseTo(target.top, 6)
+    expect(middle.y).toBeGreaterThan(chordY + 8)
+    expect(middle.ty).toBeCloseTo(middle.y - target.top, 6)
+  })
+
   it('never squeezes a long message below the bubble it is landing in', () => {
     const landing = LONG_BUBBLE.right - LONG_BUBBLE.left
     const frames = samples(COMPOSER, LONG_BUBBLE)

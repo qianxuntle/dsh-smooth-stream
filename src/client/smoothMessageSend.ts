@@ -104,6 +104,9 @@ function visualBubble(source: HTMLElement, width: number, height: number): HTMLE
   style.zIndex = '1000'
   style.transformOrigin = 'right center'
   style.padding = '0'
+  // This absolutely positioned visual must not invalidate the transcript's
+  // layout when its animated box changes size.
+  style.contain = 'layout paint'
   style.willChange = 'left, top, width, height, opacity'
   return ghost
 }
@@ -176,6 +179,10 @@ function rounded(value: number): number {
   return Math.round(Math.max(0, value) * 100) / 100
 }
 
+function roundedOffset(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
 /** Match a visible width back to the sampled flight after a Host render stall. */
 function phaseAtWidth(sampleAt: (time: number) => FlightSample, width: number, fallback: number): number {
   const start = sampleAt(0).width
@@ -233,6 +240,47 @@ function funnelFrames(
   return frames
 }
 
+/** The one-line capsule can move and resize entirely on the compositor. */
+function compositorFrames(
+  sampleAt: (time: number) => FlightSample, target: DOMRect, phase: number,
+): Keyframe[] {
+  const frames: Keyframe[] = []
+  for (let i = 0; i <= FRAME_SAMPLES; i++) {
+    const time = i / FRAME_SAMPLES
+    const sample = sampleAt(time)
+    frames.push({ offset: time,
+      transform: `translate3d(${roundedOffset(sample.x - target.left)}px, ${roundedOffset(sample.y - target.top)}px, 0) scale(${rounded(sample.width / target.width)}, ${rounded(sample.height / target.height)})`,
+      opacity: ghostOpacityAt(time, phase),
+    })
+  }
+  return frames
+}
+
+/** Counter the capsule's scale so the one-line text keeps its native size. */
+function counterScaleFrames(
+  sampleAt: (time: number) => FlightSample, target: DOMRect,
+): Keyframe[] {
+  const frames: Keyframe[] = []
+  for (let i = 0; i <= FRAME_SAMPLES; i++) {
+    const time = i / FRAME_SAMPLES
+    const sample = sampleAt(time)
+    frames.push({ offset: time,
+      transform: `scale(${rounded(target.width / sample.width)}, ${rounded(target.height / sample.height)})`,
+    })
+  }
+  return frames
+}
+
+function singleLineBubble(paint: CSSStyleDeclaration, targetHeight: number): boolean {
+  const lineHeight = Number.parseFloat(paint.lineHeight)
+    || (Number.parseFloat(paint.fontSize) || 14) * 1.2
+  const verticalChrome = (Number.parseFloat(paint.paddingTop) || 0)
+    + (Number.parseFloat(paint.paddingBottom) || 0)
+    + (Number.parseFloat(paint.borderTopWidth) || 0)
+    + (Number.parseFloat(paint.borderBottomWidth) || 0)
+  return targetHeight <= verticalChrome + lineHeight + 4
+}
+
 /** Let the line count grow only when the capsule can contain the next line. */
 interface WrapStep { width: number; lines: number }
 interface WrapPlan { steps: WrapStep[]; padY: number; lineHeight: number; startWidth: number; finalWidth: number }
@@ -240,9 +288,16 @@ interface WrapPlan { steps: WrapStep[]; padY: number; lineHeight: number; startW
 /** Measure the real bubble's line breaks once before starting the flight. */
 function measureWrap(
   text: HTMLElement, paint: CSSStyleDeclaration, anchor: HTMLElement,
-  startWidth: number, finalWidth: number,
+  startWidth: number, finalWidth: number, targetHeight: number,
 ): WrapPlan | undefined {
   if (text.textContent === '' || startWidth <= finalWidth + 1) return undefined
+  // A one or two character bubble already fits its intrinsic width. The
+  // range-based wrap probe forces layout twice (and again on echo retarget),
+  // which is especially expensive in a long Codex conversation.
+  if (text.textContent !== null && text.textContent.length <= 2 && !/[\r\n]/.test(text.textContent)) return undefined
+  // The native bubble already has its final layout. If it fits one line, a
+  // ruler cannot discover any wrap transition during the flight.
+  if (singleLineBubble(paint, targetHeight)) return undefined
   const ruler = text.cloneNode(true) as HTMLElement
   ruler.style.position = 'absolute'
   ruler.style.left = '0'
@@ -395,27 +450,44 @@ function startMotion(
   // below takes over from here on the first frame.
   layoutText(label, fromWidth, paint)
   let active = true
-  const frames = funnelFrames(sampleAt, anchorRect, cornerRadius, phase)
   const textNode = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')
   const wrapPlan = textNode === null ? undefined
-    : measureWrap(textNode, paint, anchor, fromWidth, target.width)
-  // The child starts at the left edge of the real capsule at every frame.
-  const animation = ghost.animate(frames, { duration, easing: 'linear', fill: 'forwards' })
-  let textFrame: number | undefined
+    : measureWrap(textNode, paint, anchor, fromWidth, target.width, target.height)
+  const changesLineCount = wrapPlan !== undefined && wrapPlan.steps.length > 0
+  const compositor = singleLineBubble(paint, target.height) && !changesLineCount
+  if (textNode !== null && !changesLineCount) textNode.style.width = `${rounded(target.width)}px`
+  label.style.transformOrigin = compositor ? 'top left' : ''
+  label.style.textAlign = paint.textAlign
+  ghost.style.transformOrigin = compositor ? 'top left' : 'right center'
+  ghost.style.willChange = compositor ? 'transform, opacity' : 'left, top, width, height, opacity'
+  const frames = compositor
+    ? compositorFrames(sampleAt, target, phase)
+    : funnelFrames(sampleAt, anchorRect, cornerRadius, phase)
+  const animation = ghost.animate(frames, { duration, easing: 'linear', fill: 'both' })
+  animation.pause?.()
+  animation.currentTime = 0
   const paintText = (): void => {
-    textFrame = undefined
-    if (!active || textNode === null) return
+    if (!active || textNode === null || !changesLineCount) return
     const time = Math.max(0, Math.min(1, Number(animation.currentTime ?? 0) / duration))
     const sample = sampleAt(time)
     textNode.style.width = `${rounded(wrapWidthAt(sample, time, wrapPlan))}px`
-    if (time < 1) textFrame = requestAnimationFrame(paintText)
   }
-  paintText()
+  if (changesLineCount) paintText()
   const reveal = bubble.animate(revealFrames(phase, SEND_REVEAL_OFFSET),
-    { duration, easing: 'linear', fill: 'forwards' })
+    { duration, easing: 'linear', fill: 'both' })
+  reveal.pause?.()
+  reveal.currentTime = 0
+  const textMotion = compositor ? label.animate(counterScaleFrames(sampleAt, target),
+    { duration, easing: 'linear', fill: 'both' }) : undefined
+  textMotion?.pause?.()
+  if (textMotion !== undefined) textMotion.currentTime = 0
+  let flightFrame: number | undefined
+  let lastFrameAt: number | undefined
+  let visibleTime = 0
+  let finishPending = false
   let wrapFade: Animation | undefined
-  let textHeight = textNode?.getBoundingClientRect().height ?? 0
-  const wrapObserver = textNode !== null && typeof ResizeObserver !== 'undefined'
+  let textHeight = changesLineCount ? textNode?.getBoundingClientRect().height ?? 0 : 0
+  const wrapObserver = changesLineCount && textNode !== null && typeof ResizeObserver !== 'undefined'
     ? new ResizeObserver(() => {
       const nextHeight = textNode.getBoundingClientRect().height
       if (active && nextHeight > textHeight + 1) {
@@ -434,8 +506,9 @@ function startMotion(
       if (!active) return
       active = false
       animation.cancel()
-      if (textFrame !== undefined) cancelAnimationFrame(textFrame)
+      if (flightFrame !== undefined) cancelAnimationFrame(flightFrame)
       reveal.cancel()
+      textMotion?.cancel()
       wrapObserver?.disconnect()
       wrapFade?.cancel()
       ghost.remove()
@@ -443,14 +516,28 @@ function startMotion(
     },
     retarget(next, progress) {
       if (!active || !next.isConnected) return undefined
-      const visual = ghost.getBoundingClientRect()
-      const seen = phaseAtWidth(sampleAt, visual.width, progress)
+      // A paused transform animation can report the ghost's untransformed
+      // landing box before its first composite. Use the same sampled geometry
+      // that paints the capsule, then account for scroll movement of its flow.
+      // Reading its box here made an early echo-to-user handoff jump to the
+      // right edge before the first visible frame.
+      const sampled = sampleAt(visibleTime / duration)
+      const currentAnchor = anchor.getBoundingClientRect()
+      const visual = compositor ? {
+        width: sampled.width,
+        height: sampled.height,
+        right: sampled.x + sampled.width + currentAnchor.left - anchorRect.left,
+        top: sampled.y + currentAnchor.top - anchorRect.top,
+      } : ghost.getBoundingClientRect()
+      const seen = compositor ? visibleTime / duration
+        : phaseAtWidth(sampleAt, visual.width, progress)
       const remaining = Math.max(1, duration * (1 - seen))
       const handoffPhase = phase + (1 - phase) * seen
       active = false
       animation.cancel()
-      if (textFrame !== undefined) cancelAnimationFrame(textFrame)
+      if (flightFrame !== undefined) cancelAnimationFrame(flightFrame)
       reveal.cancel()
+      textMotion?.cancel()
       wrapObserver?.disconnect()
       wrapFade?.cancel()
       onDone(motion)
@@ -468,7 +555,27 @@ function startMotion(
       return replacement
     },
   }
-  animation.addEventListener('finish', () => { motion.stop() }, { once: true })
+  const advance = (now: number): void => {
+    flightFrame = undefined
+    if (!active) return
+    if (finishPending) {
+      motion.stop()
+      return
+    }
+    // WAAPI's wall clock keeps moving while a 40k-node Host commit blocks the
+    // renderer. Scrub only by time the user could have seen, so the first
+    // painted frame is the composer and a long task cannot skip the flight.
+    if (lastFrameAt !== undefined) visibleTime = Math.min(duration,
+      visibleTime + Math.min(20, Math.max(0, now - lastFrameAt)))
+    lastFrameAt = now
+    animation.currentTime = visibleTime
+    reveal.currentTime = visibleTime
+    if (textMotion !== undefined) textMotion.currentTime = visibleTime
+    paintText()
+    if (visibleTime >= duration) finishPending = true
+    flightFrame = requestAnimationFrame(advance)
+  }
+  flightFrame = requestAnimationFrame(advance)
   return motion
 }
 
@@ -505,12 +612,18 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     if (echo !== undefined) echo.motion = motion
   }
   const done = (motion: FunnelMotion): void => { motions.delete(motion) }
-  for (const flow of document.querySelectorAll<HTMLElement>('[data-chat-flow]')) flows.add(flow)
   const ensureFlowPosition = (flow: HTMLElement): void => {
     const position = getComputedStyle(flow).position
     if ((position !== '' && position !== 'static') || positionedFlows.has(flow)) return
     positionedFlows.set(flow, flow.style.position)
     flow.style.position = 'relative'
+  }
+  // Position the Host flow when the conversation mounts, while the browser is
+  // otherwise idle. Doing this during the first send invalidates a long
+  // transcript's layout at the exact moment the bubble starts flying.
+  for (const flow of document.querySelectorAll<HTMLElement>('[data-conversation-scroll] [data-chat-flow]')) {
+    flows.add(flow)
+    ensureFlowPosition(flow)
   }
   const sampleComposerDrop = (): void => {
     composerDropFrame = undefined
@@ -595,7 +708,11 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     // its first rows arrive in the same mutation batch, so registering after the
     // loop made `flows.has(flow)` false for the first message of a freshly
     // mounted conversation — the fallback then never armed.
-    for (const flow of newFlows) flows.add(flow)
+    for (const flow of newFlows) {
+      if (flow.closest('[data-conversation-scroll]') === null) continue
+      flows.add(flow)
+      ensureFlowPosition(flow)
+    }
 
     for (const row of rows) {
       if (!row.isConnected) continue
