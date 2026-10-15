@@ -46,8 +46,11 @@ function scene(): {
       row.innerHTML = `<div data-slot="conversation.chat.node"><div class="host_userRow"><div class="host_userStack"><div data-message-attachments>photo.png</div>${attachmentOnly ? '' : `<div class="host_bubble">${text}</div>`}</div><button>Copy</button></div></div>`
       row.getBoundingClientRect = () => box(700, 70, 120)
       const bubble = row.querySelector<HTMLElement>('.host_bubble')
-      if (bubble !== null) bubble.getBoundingClientRect = () =>
-        box(bubbleWidth, 770 - bubbleWidth, 120, bubbleHeight)
+      if (bubble !== null) {
+        bubble.style.borderTopLeftRadius = '20px'
+        bubble.getBoundingClientRect = () =>
+          box(bubbleWidth, 770 - bubbleWidth, 120, bubbleHeight)
+      }
       flow.appendChild(row)
       await new Promise(resolve => setTimeout(resolve, 0))
       return row
@@ -176,6 +179,20 @@ describe('native sent-bubble flight', () => {
     expect(widths[0]).toBe(736)
     expect(widths.at(-1)).toBe(60)
     expect(widths[32]).not.toBeCloseTo((736 + 60) / 2, 0)
+  })
+
+  it('keeps every painted corner circular while the capsule gets shorter', async () => {
+    const rig = scene()
+    document.querySelector<HTMLElement>('[data-composer-card]')!.style.borderTopLeftRadius = '28px'
+    await rig.add('echo')
+    const frames = visualFrames()
+    expect(frames.some(frame => Number.parseFloat(frame.height!) < 48)).toBe(true)
+    for (const frame of frames) {
+      const radius = Number.parseFloat(frame.borderRadius!)
+      expect(radius).toBeLessThanOrEqual(24)
+      expect(radius).toBeLessThanOrEqual(Number.parseFloat(frame.width!) / 2 + 0.01)
+      expect(radius).toBeLessThanOrEqual(Number.parseFloat(frame.height!) / 2 + 0.01)
+    }
   })
 
   it('starts long text at composer width and lands at bubble width without translating it', async () => {

@@ -12,6 +12,7 @@ import {
  */
 
 const FRAME_SAMPLES = 64
+const MAX_FLIGHT_RADIUS = 24
 const WRAP_FADE_MS = 90
 const WRAP_LINE_EPS = 1
 const ECHO_TTL_MS = 5000
@@ -183,6 +184,21 @@ function roundedOffset(value: number): number {
   return Math.round(value * 100) / 100
 }
 
+function topLeftRadius(element: HTMLElement, width: number, height: number): number {
+  const value = getComputedStyle(element).borderTopLeftRadius
+  const numeric = Number.parseFloat(value)
+  if (!Number.isFinite(numeric)) return 0
+  const limit = Math.min(width, height) / 2
+  return Math.max(0, Math.min(value.includes('%') ? height * numeric / 100 : numeric, limit))
+}
+
+function radiusAt(start: number, end: number, time: number, width: number, height: number): number {
+  // CSS scales corner radii down when they cannot fit the box. Clamp both axes
+  // together first so a short capsule never turns a circular corner into an oval.
+  return Math.max(0, Math.min(MAX_FLIGHT_RADIUS, width / 2, height / 2,
+    start + (end - start) * time))
+}
+
 /** Match a visible width back to the sampled flight after a Host render stall. */
 function phaseAtWidth(sampleAt: (time: number) => FlightSample, width: number, fallback: number): number {
   const start = sampleAt(0).width
@@ -221,7 +237,7 @@ export function ghostOpacityAt(time: number, phase: number, revealAt = SEND_REVE
 /** Animate the visible box itself so its text cannot lag behind a separate clip. */
 function funnelFrames(
   sampleAt: (time: number) => FlightSample,
-  anchorRect: DOMRect, cornerRadius: number, phase: number,
+  anchorRect: DOMRect, startRadius: number, endRadius: number, phase: number,
 ): Keyframe[] {
   const frames: Keyframe[] = []
   for (let i = 0; i <= FRAME_SAMPLES; i++) {
@@ -233,7 +249,7 @@ function funnelFrames(
       top: `${rounded(sample.y - anchorRect.top)}px`,
       width: `${rounded(sample.width)}px`,
       height: `${rounded(sample.height)}px`,
-      borderRadius: `${rounded(cornerRadius)}px`,
+      borderRadius: `${rounded(radiusAt(startRadius, endRadius, time, sample.width, sample.height))}px`,
       opacity: ghostOpacityAt(time, phase),
     })
   }
@@ -242,14 +258,19 @@ function funnelFrames(
 
 /** The one-line capsule can move and resize entirely on the compositor. */
 function compositorFrames(
-  sampleAt: (time: number) => FlightSample, target: DOMRect, phase: number,
+  sampleAt: (time: number) => FlightSample, target: DOMRect,
+  startRadius: number, endRadius: number, phase: number,
 ): Keyframe[] {
   const frames: Keyframe[] = []
   for (let i = 0; i <= FRAME_SAMPLES; i++) {
     const time = i / FRAME_SAMPLES
     const sample = sampleAt(time)
+    const scaleX = sample.width / target.width
+    const scaleY = sample.height / target.height
+    const radius = radiusAt(startRadius, endRadius, time, sample.width, sample.height)
     frames.push({ offset: time,
       transform: `translate3d(${roundedOffset(sample.x - target.left)}px, ${roundedOffset(sample.y - target.top)}px, 0) scale(${rounded(sample.width / target.width)}, ${rounded(sample.height / target.height)})`,
+      borderRadius: `${rounded(radius / scaleX)}px / ${rounded(radius / scaleY)}px`,
       opacity: ghostOpacityAt(time, phase),
     })
   }
@@ -394,6 +415,8 @@ function startMotion(
   onDone: (motion: FunnelMotion) => void,
   continuation?: { ghost: HTMLElement; label: HTMLElement; width: number; height: number; right: number; top: number; ms: number; phase: number },
   ensureFlowPosition?: (flow: HTMLElement) => void,
+  submittedOrigin?: DOMRect,
+  submittedRadius?: number,
 ): FunnelMotion | undefined {
   // Attachment-only messages carry no text, but they still get the flight: the
   // capsule is the bubble's paint and an empty label is a valid capsule. Bailing
@@ -401,7 +424,8 @@ function startMotion(
   if (typeof bubble.animate !== 'function') return undefined
   const target = bubble.getBoundingClientRect()
   const composer = document.querySelector<HTMLElement>('[data-composer-card], [data-composer-input]')
-  const origin = composer?.getBoundingClientRect()
+  const origin = continuation === undefined && submittedOrigin !== undefined
+    ? submittedOrigin : composer?.getBoundingClientRect()
   if (target.width <= 0 || origin === undefined || origin.width <= 0 || origin.height <= 0) return undefined
   const flow = row.closest<HTMLElement>('[data-chat-flow]')
   if (flow === null) return undefined
@@ -438,8 +462,10 @@ function startMotion(
   const duration = continuation?.ms ?? SEND_FLIGHT_MS
   const phase = continuation?.phase ?? 0
   const paint = getComputedStyle(bubble)
-  const cornerRadius = Math.max(0, Math.min(target.height / 2,
-    Number.parseFloat(paint.borderTopLeftRadius) || target.height / 2))
+  const startRadius = continuation === undefined
+    ? submittedRadius ?? (composer === null ? 0 : topLeftRadius(composer, origin.width, origin.height))
+    : topLeftRadius(ghost, fromWidth, fromHeight)
+  const endRadius = topLeftRadius(bubble, target.width, target.height)
   const label = continuation?.label ?? visualLabel(bubble)
   if (label.parentElement !== ghost) ghost.appendChild(label)
   label.style.left = '0'
@@ -461,8 +487,8 @@ function startMotion(
   ghost.style.transformOrigin = compositor ? 'top left' : 'right center'
   ghost.style.willChange = compositor ? 'transform, opacity' : 'left, top, width, height, opacity'
   const frames = compositor
-    ? compositorFrames(sampleAt, target, phase)
-    : funnelFrames(sampleAt, anchorRect, cornerRadius, phase)
+    ? compositorFrames(sampleAt, target, startRadius, endRadius, phase)
+    : funnelFrames(sampleAt, anchorRect, startRadius, endRadius, phase)
   const animation = ghost.animate(frames, { duration, easing: 'linear', fill: 'both' })
   animation.pause?.()
   animation.currentTime = 0
@@ -587,7 +613,11 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   const echoes = new WeakMap<HTMLElement, PendingEcho[]>()
   const flows = new WeakSet<HTMLElement>()
   const positionedFlows = new Map<HTMLElement, string>()
+  const raisedScrolls = new Map<HTMLElement, { position: string; zIndex: string; count: number }>()
+  const motionScrolls = new Map<FunnelMotion, HTMLElement>()
   let submittedAt = 0
+  let submittedOrigin: DOMRect | undefined
+  let submittedRadius: number | undefined
   let existingAtSubmit = false
   let composerDrop: { top: number; left: number; at: number } | undefined
   let composerDropFrame: number | undefined
@@ -609,9 +639,33 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   const register = (motion: FunnelMotion | undefined, echo?: PendingEcho): void => {
     if (motion === undefined) return
     motions.add(motion)
+    const scroll = motion.ghost.closest<HTMLElement>('[data-conversation-scroll]')
+    if (scroll !== null) {
+      let raised = raisedScrolls.get(scroll)
+      if (raised === undefined) {
+        raised = { position: scroll.style.position, zIndex: scroll.style.zIndex, count: 0 }
+        raisedScrolls.set(scroll, raised)
+        // The ghost is inside this scroll pane. Its own z-index cannot cross
+        // the pane's stacking context to paint above the composer.
+        if (getComputedStyle(scroll).position === 'static') scroll.style.position = 'relative'
+        scroll.style.zIndex = '1001'
+      }
+      raised.count++
+      motionScrolls.set(motion, scroll)
+    }
     if (echo !== undefined) echo.motion = motion
   }
-  const done = (motion: FunnelMotion): void => { motions.delete(motion) }
+  const done = (motion: FunnelMotion): void => {
+    motions.delete(motion)
+    const scroll = motionScrolls.get(motion)
+    if (scroll === undefined) return
+    motionScrolls.delete(motion)
+    const raised = raisedScrolls.get(scroll)
+    if (raised === undefined || --raised.count > 0) return
+    scroll.style.position = raised.position
+    scroll.style.zIndex = raised.zIndex
+    raisedScrolls.delete(scroll)
+  }
   const ensureFlowPosition = (flow: HTMLElement): void => {
     const position = getComputedStyle(flow).position
     if ((position !== '' && position !== 'static') || positionedFlows.has(flow)) return
@@ -672,6 +726,9 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     submittedAt = Date.now()
     const card = target.closest<HTMLElement>('[data-composer-card]')
     const rect = card?.getBoundingClientRect()
+    submittedOrigin = rect
+    submittedRadius = card !== null && card !== undefined && rect !== undefined
+      ? topLeftRadius(card, rect.width, rect.height) : undefined
     existingAtSubmit = document.querySelector('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]') !== null
       || (rect !== undefined && rect.top >= window.innerHeight * 0.7)
     if (!allowed() || existingAtSubmit || rect === undefined) return
@@ -727,7 +784,9 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         queue.push(echo)
         echoes.set(flow, queue)
         if (bubble !== undefined && allowed()) register(startMotion(bubble, row, done,
-          undefined, ensureFlowPosition), echo)
+          undefined, ensureFlowPosition,
+          Date.now() - submittedAt < 1000 ? submittedOrigin : undefined,
+          Date.now() - submittedAt < 1000 ? submittedRadius : undefined), echo)
         continue
       }
 
@@ -748,7 +807,8 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         continue
       }
       if (bubble !== undefined && flows.has(flow) && Date.now() - submittedAt < 1000 && allowed()) {
-        register(startMotion(bubble, row, done, undefined, ensureFlowPosition))
+        register(startMotion(bubble, row, done, undefined, ensureFlowPosition,
+          submittedOrigin, submittedRadius))
       }
     }
     for (const removed of removedEchoes) {
@@ -768,6 +828,12 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     document.removeEventListener('pointerdown', onSendGesture, true)
     stopComposerDrop()
     for (const motion of [...motions]) motion.stop()
+    for (const [scroll, raised] of raisedScrolls) {
+      scroll.style.position = raised.position
+      scroll.style.zIndex = raised.zIndex
+    }
+    raisedScrolls.clear()
+    motionScrolls.clear()
     for (const [flow, position] of positionedFlows) flow.style.position = position
     positionedFlows.clear()
   }
