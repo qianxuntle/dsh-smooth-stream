@@ -431,6 +431,7 @@ interface SurfaceCacheRecord {
   surfaces: HTMLElement[]
   status: HTMLElement | null
   revision: number
+  structureObserver: MutationObserver | null
 }
 
 const surfaceCache = new WeakMap<HTMLElement, SurfaceCacheRecord>()
@@ -441,7 +442,19 @@ export function invalidateSurfaceCache(port?: HTMLElement | null): void {
   portRevisions.set(port, (portRevisions.get(port) ?? 0) + 1)
 }
 
+function watchSurfaceStructure(port: HTMLElement, flow: HTMLElement | null): MutationObserver | null {
+  const Observer = port.ownerDocument.defaultView?.MutationObserver
+  if (flow === null || Observer === undefined) return null
+  const observer = new Observer(() => invalidateSurfaceCache(port))
+  // Only row topology matters. Deep streaming text must not invalidate history.
+  observer.observe(flow, { childList: true })
+  return observer
+}
+
 function isSurfaceCacheValid(port: HTMLElement, cache: SurfaceCacheRecord): boolean {
+  // A same-count middle replacement can happen before observer delivery.
+  // Drain records instead of probing every historical row on every frame.
+  if (cache.structureObserver?.takeRecords().length) return false
   const currentRev = portRevisions.get(port) ?? 0
   if (cache.revision !== currentRev) return false
 
@@ -452,9 +465,8 @@ function isSurfaceCacheValid(port: HTMLElement, cache: SurfaceCacheRecord): bool
   if (flow.children.length !== cache.childCount) return false
   if (flow.firstElementChild !== cache.firstElement) return false
   if (flow.lastElementChild !== cache.lastElement) return false
-  // A detached surface is already covered structurally: a removal is a
-  // child-list change on the flow, which bumps the revision, and any wholesale
-  // replacement moves the child count or the first/last child. Probing every
+  // Direct row mutation records cover same-count replacements too; wholesale
+  // replacements also move the child count or the first/last child. Probing every
   // surface with `contains()` here cost one DOM call per row on EVERY
   // resolution of this list - 1200 rows x several resolutions per frame, ~4ms of
   // the streaming frame on the 1200-row harness - for a case these cheap checks
@@ -472,6 +484,7 @@ export function shiftSurfacesOf(port: HTMLElement): HTMLElement[] {
     return cached.surfaces
   }
 
+  cached?.structureObserver?.disconnect()
   const transcript = port.querySelector<HTMLElement>('[data-chat-transcript]')
   if (transcript !== null) {
     const flow = flowElementOf(port)
@@ -484,6 +497,7 @@ export function shiftSurfacesOf(port: HTMLElement): HTMLElement[] {
       surfaces: [transcript],
       status,
       revision: portRevisions.get(port) ?? 0,
+      structureObserver: watchSurfaceStructure(port, flow),
     }
     surfaceCache.set(port, entry)
     return entry.surfaces
@@ -511,6 +525,7 @@ export function shiftSurfacesOf(port: HTMLElement): HTMLElement[] {
     surfaces,
     status,
     revision: portRevisions.get(port) ?? 0,
+    structureObserver: watchSurfaceStructure(port, flow),
   }
   surfaceCache.set(port, entry)
   return surfaces
@@ -834,12 +849,48 @@ const followCompletionSettle = new WeakSet<HTMLElement>()
 /** User-row count at handoff, for the new-turn check above. */
 const followCompletionSettleRows = new WeakMap<HTMLElement, number>()
 
+interface UserRowCountCache {
+  observer: MutationObserver
+  dirty: boolean
+  count: number
+}
+const userRowCounts = new WeakMap<HTMLElement, UserRowCountCache>()
+
 /** User rows below the flow, or -1 when the host does not label rows with
  *  `data-chat-flow-kind` (the engine's own audit benches): the new-turn
- *  check is unsupported there and ownership guarding must stay OFF. */
-function countUserRows(port: HTMLElement): number {
+ *  check is unsupported there and ownership guarding must stay OFF.
+ *  @internal Exported for focused hotpath regression tests. */
+export function countUserRows(port: HTMLElement): number {
   const flow = flowElementOf(port)
   if (flow === null) return -1
+  let cached = userRowCounts.get(flow)
+  if (cached === undefined) {
+    const invalidate = (records: MutationRecord[]): void => {
+      if (records.some(record => record.type === 'childList'
+        ? record.target === flow
+        : record.target.parentNode === flow)) cached!.dirty = true
+    }
+    const observer = new MutationObserver(invalidate)
+    cached = { observer, dirty: true, count: -1 }
+    userRowCounts.set(flow, cached)
+    // Observe kind edits as well as same-count row replacements. Deep text
+    // commits do not change the count; ignore their child-list records.
+    observer.observe(flow, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-chat-flow-kind'],
+    })
+  }
+  // A frame may run before observer delivery. Never reuse a stale count for
+  // a newly appended user row (or a synchronous session/row replacement).
+  for (const record of cached.observer.takeRecords()) {
+    if (record.type === 'childList' ? record.target === flow : record.target.parentNode === flow) {
+      cached.dirty = true
+      break
+    }
+  }
+  if (!cached.dirty) return cached.count
   let count = 0
   let sawKind = false
   for (const child of flow.children) {
@@ -848,7 +899,9 @@ function countUserRows(port: HTMLElement): number {
     if (kind !== null) sawKind = true
     if (kind === 'user') count++
   }
-  return sawKind ? count : -1
+  cached.count = sawKind ? count : -1
+  cached.dirty = false
+  return cached.count
 }
 
 /** True while this port's completion settle owns the follow and no new turn
@@ -871,7 +924,7 @@ function completionSettleGuardsPort(port: HTMLElement): boolean {
  * next turn) still takes over normally and the settle yields.
  */
 
-function readingAnchorOf(port: HTMLElement): HTMLElement | null {
+function readingAnchorOf(port: HTMLElement): { anchor: HTMLElement; index: number } | null {
   const flow = flowElementOf(port)
   if (flow === null) return null
   // The anchor is the LAST assistant (or think-bearing) row, so walk from the
@@ -885,9 +938,16 @@ function readingAnchorOf(port: HTMLElement): HTMLElement | null {
     const child = children[index]
     if (!(child instanceof HTMLElement)) continue
     if (child.getAttribute('data-chat-flow-kind') === 'assistant'
-      || child.querySelector('[data-variant="think"]') !== null) return child
+      || child.querySelector('[data-variant="think"]') !== null) return { anchor: child, index }
   }
-  return shiftSurfacesOf(port).at(-1) ?? null
+  const anchor = shiftSurfacesOf(port).at(-1)
+  if (anchor === undefined) return null
+  // Unlabelled audit flows may fall back to a transcript wrapper rather than
+  // a direct child. Preserve the old indexOf result (-1) in that case.
+  for (let index = children.length - 1; index >= 0; index -= 1) {
+    if (children[index] === anchor) return { anchor, index }
+  }
+  return { anchor, index: -1 }
 }
 
 /**
@@ -898,13 +958,17 @@ function readingAnchorOf(port: HTMLElement): HTMLElement | null {
  * re-seed). Compensation sites must store the POST-compensation held
  * position via `holdGuardAnchor`, or the guard would read its own
  * correction as a fresh jump and oscillate.
+ * @internal Exported for focused hotpath regression tests.
  */
-function measureReadingAnchor(port: HTMLElement): { anchor: HTMLElement; index: number; top: number; delta: number } | null {
-  const anchor = readingAnchorOf(port)
-  if (anchor === null) {
+export function measureReadingAnchor(port: HTMLElement): { anchor: HTMLElement; index: number; top: number; delta: number } | null {
+  const reading = readingAnchorOf(port)
+  if (reading === null) {
     followGuardAnchors.delete(port)
     return null
   }
+  // The tail walk already knows the slot: copying and searching the full
+  // history here made every leader frame O(history), even for a tail anchor.
+  const { anchor, index } = reading
   const rect = anchor.getBoundingClientRect()
   // Unmeasurable geometry (jsdom's zero rects, a detached row): screen-space
   // comparison is meaningless — never seed or compensate from it.
@@ -914,8 +978,6 @@ function measureReadingAnchor(port: HTMLElement): { anchor: HTMLElement; index: 
   const pad = flowPadOf(port)
   const scrollTop = port.scrollTop
   const scrollHeight = port.scrollHeight
-  const flow = flowElementOf(port)
-  const index = flow === null ? -1 : [...flow.children].indexOf(anchor)
   const stored = followGuardAnchors.get(port)
   if (stored === undefined) {
     followGuardAnchors.set(port, { element: anchor, top, index, shift, pad, scrollTop, scrollHeight })

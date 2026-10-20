@@ -24,8 +24,8 @@ export const CONTENTEDITABLE_SELECTORS = [
 /** Every control whose native caret the smooth caret replaces. */
 export const INPUT_SELECTOR = [
   'textarea:not(.xterm-helper-textarea):not([data-native-caret])',
-  ...SUPPORTED_INPUT_TYPES.map(type => `input[type=${type}]`),
-  ...CONTENTEDITABLE_SELECTORS,
+  ...SUPPORTED_INPUT_TYPES.map(type => `input[type=${type}]:not([data-native-caret])`),
+  ...CONTENTEDITABLE_SELECTORS.map(selector => `${selector}:not([data-native-caret])`),
 ].join(',')
 
 export type CursorField = HTMLTextAreaElement | HTMLInputElement | HTMLElement
@@ -58,7 +58,7 @@ export function fieldOf(target: EventTarget | null): CursorField | undefined {
   if (isSupportedField(target)) return target
   for (const selector of CONTENTEDITABLE_SELECTORS) {
     const editor = target.closest<HTMLElement>(selector)
-    if (editor !== null) return editor
+    if (editor !== null && isSupportedField(editor)) return editor
   }
   return undefined
 }

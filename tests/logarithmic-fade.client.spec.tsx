@@ -2,6 +2,7 @@ import { act, cleanup, render } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fadeTailSize, logarithmicOpacity, LogarithmicFadeController, useLogarithmicFade } from '../src/client/useLogarithmicFade.ts'
+import { FrameCoordinator } from '../src/client/FrameCoordinator.ts'
 import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
 
 /** Custom property the fade publishes its captured ink colour through. */
@@ -30,6 +31,8 @@ afterEach(() => {
   cleanup()
   for (const controller of controllers.splice(0)) controller.dispose()
   document.body.replaceChildren()
+  FrameCoordinator.forDocument(document).shutdown()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -261,6 +264,88 @@ it('shares one frame loop and isolates other messages and highlights', () => {
   expect(ranges()).toHaveLength(3)
   two.controller.dispose()
   expect([...registry.keys()]).toEqual(['search'])
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('releases every completed fade burst without accumulating tasks or duplicate paints', async () => {
+  const coordinator = FrameCoordinator.forDocument(document)
+  const baseline = coordinator.taskCount
+  const clock = coordinator.registerTask({ onSimulate: () => true })
+  const { root, controller } = attach()
+  controller.update(true, true)
+  const paint = vi.spyOn(controller, 'paint')
+  try {
+    for (let cycle = 0; cycle < 8; cycle += 1) {
+      root.append('a')
+      await act(async () => { await Promise.resolve() })
+      expect(coordinator.taskCount).toBe(baseline + 2)
+      paint.mockClear() // Exclude the immediate reconcile paint.
+      tick(256)
+      const timestamps = paint.mock.calls.map(([now]) => now)
+      expect(timestamps.length).toBeGreaterThan(0)
+      expect(new Set(timestamps).size).toBe(timestamps.length)
+      expect(ranges()).toHaveLength(0)
+      expect(coordinator.taskCount).toBe(baseline + 1)
+      paint.mockClear()
+      tick(32)
+      expect(paint).not.toHaveBeenCalled()
+    }
+    controller.dispose()
+    expect(registry.size).toBe(0)
+    expect(coordinator.taskCount).toBe(baseline + 1)
+  } finally {
+    controller.dispose()
+    coordinator.unregisterTask(clock)
+  }
+  expect(coordinator.taskCount).toBe(baseline)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('defers reentrant clients and skips disposed clients during a paint pass', () => {
+  const coordinator = FrameCoordinator.forDocument(document)
+  const baseline = coordinator.taskCount
+  const one = attach('one')
+  const removed = attach('removed')
+  const added = attach('added')
+  one.controller.update(true, true)
+  removed.controller.update(true, true)
+  const removedPaint = vi.spyOn(removed.controller, 'paint')
+  const addedPaint = vi.spyOn(added.controller, 'paint')
+  const originalPaint = one.controller.paint.bind(one.controller)
+  vi.spyOn(one.controller, 'paint').mockImplementationOnce((now) => {
+    removed.controller.dispose()
+    one.controller.update(false, false)
+    // pending is temporarily empty, but the current callback must retain its
+    // seat rather than append a replacement to the coordinator's live Map.
+    added.controller.update(true, true)
+    return originalPaint(now)
+  })
+  tick(32)
+  expect(removedPaint).not.toHaveBeenCalled()
+  expect(addedPaint).toHaveBeenCalledTimes(1) // Immediate reconcile only.
+  expect(coordinator.taskCount).toBe(baseline + 1)
+  tick(16)
+  expect(addedPaint).toHaveBeenCalledTimes(2)
+  tick(256)
+  expect(coordinator.taskCount).toBe(baseline)
+  one.controller.dispose()
+  added.controller.dispose()
+  expect(registry.size).toBe(0)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('releases the last task when its client disposes during painting', () => {
+  const coordinator = FrameCoordinator.forDocument(document)
+  const baseline = coordinator.taskCount
+  const { controller } = attach('last')
+  controller.update(true, true)
+  vi.spyOn(controller, 'paint').mockImplementationOnce(() => {
+    controller.dispose()
+    return false
+  })
+  tick(32)
+  expect(coordinator.taskCount).toBe(baseline)
+  expect(registry.size).toBe(0)
   expect(vi.getTimerCount()).toBe(0)
 })
 

@@ -10,7 +10,6 @@ import { useSmoothStreamContent, type StreamSmoothingPreset } from './useSmoothS
 import { useFpsGuard } from './useFpsGuard.ts'
 import { useLogarithmicFade } from './useLogarithmicFade.ts'
 import { useDecoupledMarkdown } from './useDecoupledMarkdown.ts'
-import { revealTailBoundary, type FrozenPrefix } from './revealTail.ts'
 import { FollowHost } from './FollowHost.tsx'
 import { DEFAULT_STREAM_CONFIG, type StreamMode } from '../config.ts'
 import { DEFAULT_STREAM_SETTINGS, type StreamMotionPreference } from '../settings.ts'
@@ -447,56 +446,178 @@ function isTrailingWhitespace(code: number): boolean {
     || code === 0xfeff // zero-width no-break space
 }
 
+// Preview only: the body always retains every source code unit for selection.
+const THINK_SUMMARY_CHARS = 320
+const THINK_CHUNK_CHARS = 2048
+
 function firstLine(text: string): string {
-  const newline = text.indexOf('\n')
-  return newline === -1 ? text : text.slice(0, newline)
+  const preview = text.slice(0, THINK_SUMMARY_CHARS)
+  const newline = preview.indexOf('\n')
+  let end = newline === -1 ? preview.length : newline
+  if (end < text.length && isHighSurrogate(text.charCodeAt(end - 1))) end -= 1
+  return preview.slice(0, end)
 }
 
-/**
- * The running Think body.
- *
- * Reasoning is plain text, so the whole revealed string does not have to live
- * in one text node. Splitting it into a frozen prefix and a live tail keeps the
- * per-frame commit proportional to the tail instead of to everything revealed
- * so far: the box only shows its last screenful, and at `max` reasoning effort
- * the block can run to hundreds of thousands of characters, which is far past
- * the point where re-rasterising the whole node every frame holds 60fps.
- *
- * The prefix is re-cut only when the boundary moves (once per window), so the
- * O(total) slice happens a few hundred times over a whole block rather than
- * sixty times a second.
- * @param props - The revealed text to render.
- * @returns The frozen prefix span followed by the live tail span.
- */
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff
+}
+
+interface ThinkingChunk {
+  text: string
+  isolated: boolean
+}
+interface ThinkingChunks {
+  source: string
+  end: number
+  chunks: readonly ThinkingChunk[]
+}
+const emptyThinkingChunks = (): ThinkingChunks => ({ source: '', end: 0, chunks: [] })
+
+const FrozenThinkingChunks = memo(function FrozenThinkingChunks({ chunks }: { chunks: readonly ThinkingChunk[] }) {
+  return <>{chunks.map((chunk, index) => (
+    <span key={index} className={chunk.isolated ? css.thinkChunk : undefined} data-thinking-chunk={chunk.isolated ? 'block' : 'inline'}>{chunk.text}</span>
+  ))}</>
+})
+
+/** Return a source-codepoint boundary, never the low half of an emoji. */
+function thinkingCodepointStart(text: string, offset: number): number {
+  return offset > 0 && isHighSurrogate(text.charCodeAt(offset - 1)) ? offset - 1 : offset
+}
+
+/** Read ONLY: all promotions use the same unmodified tail layout. */
+function measuredThinkingBoundaries(node: Text, text: string): number[] | null {
+  // A new block is also a new bidi paragraph. Line geometry alone cannot prove
+  // equivalent bidi resolution across it, so retain inline layout for RTL and
+  // explicit bidi controls rather than silently change their presentation.
+  if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u202a-\u202e\u2066-\u2069]/u.test(text)) return null
+  const range = node.ownerDocument.createRange()
+  if (typeof range.getBoundingClientRect !== 'function') return null
+  const topAt = (offset: number): number | null => {
+    const start = thinkingCodepointStart(text, offset)
+    range.setStart(node, start)
+    range.setEnd(node, Math.min(text.length, start + (isHighSurrogate(text.charCodeAt(start)) ? 2 : 1)))
+    const rect = range.getBoundingClientRect()
+    return rect.height > 0 && Number.isFinite(rect.top) ? rect.top : null
+  }
+  const boundaries: number[] = []
+  let start = 0
+  while (text.length - start > THINK_CHUNK_CHARS * 2) {
+    const target = thinkingCodepointStart(text, start + THINK_CHUNK_CHARS)
+    const top = topAt(target)
+    const startTop = topAt(start)
+    if (top === null || startTop === null || top <= startTop + 0.5) return null
+    // Find the first source character on target's ACTUAL visual line, not a
+    // guessed width or a fixed source boundary. No layout writes in this loop.
+    let low = start
+    let high = target
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2)
+      const middleTop = topAt(middle)
+      if (middleTop === null) return null
+      if (middleTop < top - 0.5) low = middle + 1
+      else high = middle
+    }
+    const boundary = thinkingCodepointStart(text, low)
+    const before = boundary > 0 ? topAt(thinkingCodepointStart(text, boundary - 1)) : null
+    // Refuse ambiguous/non-monotone geometry rather than introduce a wrap.
+    if (boundary <= start || topAt(boundary) !== top || before === null || before >= top - 0.5
+      || (text[boundary - 1] === '\r' && text[boundary] === '\n')) return null
+    boundaries.push(boundary)
+    start = boundary
+  }
+  return boundaries
+}
+
+/** A bounded live formatting context, with immutable, measured line-start blocks. */
 const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) {
-  const [frozen, setFrozen] = useState<FrozenPrefix>({ end: 0, text: '' })
-  const boundary = revealTailBoundary(shown)
-  // Adjusting derived state during render (rather than in an effect) keeps the
-  // frozen prefix and the tail in the SAME commit, so no frame can paint a
-  // prefix that disagrees with its tail, and the O(total) slice runs once per
-  // window of revealed text instead of once per frame.
-  if (frozen.end !== boundary) setFrozen({ end: boundary, text: shown.slice(0, boundary) })
-  if (frozen.end === 0) return <>{shown}</>
-  return (
-    <>
-      <span>{frozen.text}</span>
-      <span>{shown.slice(frozen.end)}</span>
-    </>
-  )
+  const tailRef = useRef<HTMLSpanElement>(null)
+  const [frozen, setFrozen] = useState<ThinkingChunks>(emptyThinkingChunks)
+  const [layoutRevision, setLayoutRevision] = useState(0)
+  const bidiParagraph = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u202a-\u202e\u2066-\u2069]/u.test(shown)
+  const append = shown.startsWith(frozen.source)
+    && (!bidiParagraph || !frozen.chunks.some(chunk => chunk.isolated))
+  const next = append ? frozen : emptyThinkingChunks()
+  // Corrections, including equal-length replacements, must not paint old text.
+  if (!append) setFrozen(next)
+
+  useLayoutEffect(() => {
+    const tail = tailRef.current
+    const body = tail?.parentElement
+    if (body === undefined || body === null) return
+    const reset = (): void => {
+      setFrozen(emptyThinkingChunks())
+      setLayoutRevision(value => value + 1)
+    }
+    let width: number | undefined
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
+      const entry = entries.find(item => item.target === body)
+      if (entry === undefined) return
+      const nextWidth = entry.contentRect.width
+      if (width !== undefined && nextWidth !== width) reset()
+      width = nextWidth
+    })
+    observer?.observe(body)
+    const fonts = body.ownerDocument.fonts
+    fonts?.addEventListener('loadingdone', reset)
+    // Only selections wholly inside this body are overridden. Range.toString
+    // retains original source newlines instead of CSS block clipboard breaks.
+    const copy = (event: ClipboardEvent): void => {
+      const selection = body.ownerDocument.getSelection()
+      if (event.clipboardData === null || selection === null || selection.rangeCount !== 1 || selection.isCollapsed) return
+      const range = selection.getRangeAt(0)
+      if (!body.contains(range.startContainer) || !body.contains(range.endContainer)) return
+      event.clipboardData.setData('text/plain', range.toString())
+      event.preventDefault()
+    }
+    body.addEventListener('copy', copy)
+    return () => {
+      observer?.disconnect()
+      fonts?.removeEventListener('loadingdone', reset)
+      body.removeEventListener('copy', copy)
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    if (shown.length - next.end <= THINK_CHUNK_CHARS * 2) return
+    const text = shown.slice(next.end)
+    const node = tailRef.current?.firstChild
+    const measured = next.chunks.some(chunk => !chunk.isolated) || node?.nodeType !== 3
+      ? null
+      : measuredThinkingBoundaries(node as Text, text)
+    const boundaries = measured ?? []
+    if (measured === null) {
+      // JSDOM/hidden/nonmeasurable layout: immutable INLINE chunks only.
+      let end = 0
+      while (text.length - end > THINK_CHUNK_CHARS * 2) {
+        end = thinkingCodepointStart(text, end + THINK_CHUNK_CHARS)
+        boundaries.push(end)
+      }
+    }
+    if (boundaries.length === 0) return
+    let start = 0
+    const chunks = [...next.chunks]
+    for (const end of boundaries) {
+      chunks.push({ text: text.slice(start, end), isolated: measured !== null })
+      start = end
+    }
+    // Exactly one write, after every geometry read has completed.
+    setFrozen({ source: shown, end: next.end + start, chunks })
+  }, [shown, next, layoutRevision])
+
+  return <><FrozenThinkingChunks chunks={next.chunks} /><span ref={tailRef}>{shown.slice(next.end)}</span></>
 })
 
 function latestLine(text: string): string {
-  // Scans backward over the trailing whitespace and then to the last break,
-  // returning only the final line. `trimEnd()` plus `lastIndexOf()` answered the
-  // same question but copied the WHOLE revealed text on every render, and this
-  // runs once per reveal frame — at `max` reasoning effort that is a fresh
-  // allocation of the whole block sixty times a second, which shows up as GC
-  // pauses rather than as a slow render.
+  // Both scan and allocation are bounded even for a huge single line or a
+  // whitespace burst. This is only the disclosure preview, never the body.
+  const floor = Math.max(0, text.length - THINK_SUMMARY_CHARS)
   let end = text.length
-  while (end > 0 && isTrailingWhitespace(text.charCodeAt(end - 1))) end -= 1
-  if (end === 0) return ''
-  const newline = text.lastIndexOf('\n', end - 1)
-  return text.slice(newline === -1 ? 0 : newline + 1, end)
+  while (end > floor && isTrailingWhitespace(text.charCodeAt(end - 1))) end -= 1
+  if (end === floor) return ''
+  let start = end
+  while (start > floor && text.charCodeAt(start - 1) !== 0x0a) start -= 1
+  if (start > 0 && isHighSurrogate(text.charCodeAt(start - 1))) start += 1
+  return text.slice(start, end)
 }
 
 /**
@@ -557,15 +678,22 @@ function AnimatedReasoning({
   // follower's settle spring absorbs the height step. A later manual toggle
   // keeps the CSS glide.
   const displayed = useSmoothStreamContent(text, {
-    enabled: running && !reduced,
+    // A collapsed body has no visible reveal work. Keep its full source in the
+    // mounted subtree, but do not spend animation frames draining hidden text.
+    enabled: running && expanded && !reduced,
     preset,
+    // Fast long-thinking providers can exceed the aesthetic 600 cps pace.
+    // Bound catch-up without turning each incoming batch into one huge paint.
+    maxLiveLagChars: 512,
     shouldHoldBack,
     speedCpsRef: fadeSpeedRef,
     revealScaleRef: followRevealScaleRef,
-    onRevealCommit: () => { notifyFollowCommit(commitAnchorRef.current) },
+    onRevealCommit: () => {
+      if (followActiveRef.current) notifyFollowCommit(commitAnchorRef.current)
+    },
   })
-  const shown = running && !reduced ? displayed : text
-  const summary = running ? latestLine(shown) : firstLine(text)
+  const shown = running && expanded && !reduced ? displayed : text
+  const summary = expanded ? '' : running ? latestLine(shown) : firstLine(text)
   useLogarithmicFade(fadeRootRef, logarithmicFade && !reduced && expanded, running, fadeSpeedRef)
 
   useLayoutEffect(() => {

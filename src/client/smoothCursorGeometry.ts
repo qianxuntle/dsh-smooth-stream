@@ -108,8 +108,10 @@ function contentEditableCaretRect(
  * Mirror-element measurement: replicate the field's font, place a marker at the
  * caret offset, and read its screen coordinates.
  */
-export function measurePosition(el: CursorField): CaretPosition | null {
-  const rect = el.getBoundingClientRect()
+export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly): CaretPosition | null {
+  // The active caret frame already measures its field for compositor carry.
+  // Reuse that read rather than forcing another layout after overlay writes.
+  const rect = measuredRect ?? el.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return null
   const computed = getComputedStyle(el)
   const fontSize = Number.parseFloat(computed.fontSize) || 14

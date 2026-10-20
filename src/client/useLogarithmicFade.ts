@@ -60,8 +60,9 @@ interface Scheduler {
   highlights: Highlight[]
   clients: Set<LogarithmicFadeController>
   pending: Set<LogarithmicFadeController>
-  /** Task handle on the shared frame clock; non-null while a client is live. */
+  /** Task handle on the shared frame clock; non-null while work is pending. */
   taskId: string | null
+  painting: boolean
   registry: HighlightRegistry
   window: Window
   coordinator: FrameCoordinator
@@ -122,20 +123,34 @@ export function resetFadeHotPathStats(): void {
   fadeHotPathStats.styleReads = 0
 }
 
+function stopIfIdle(scheduler: Scheduler): void {
+  // Keep the current seat until its callback returns: replacing it during the
+  // coordinator's live Map iteration would run the replacement in this frame too.
+  if (scheduler.painting || scheduler.pending.size !== 0 || scheduler.taskId === null) return
+  const taskId = scheduler.taskId
+  scheduler.taskId = null
+  scheduler.coordinator.unregisterTask(taskId)
+}
+
 function schedule(scheduler: Scheduler): void {
   if (scheduler.taskId !== null || scheduler.pending.size === 0) return
   // One fade task per document on the shared clock, so the fade's bucket
   // bookkeeping shares the reveal/follow frame instead of racing it.
   scheduler.taskId = scheduler.coordinator.registerTask({
     onSimulate: (_dtMs, now) => {
-      for (const client of scheduler.pending) {
-        if (!client.paint(now)) scheduler.pending.delete(client)
+      scheduler.painting = true
+      try {
+        // Reentrant paints may add/remove clients. New clients wait until the
+        // next frame, and clients removed earlier in this pass must not paint.
+        for (const client of [...scheduler.pending]) {
+          if (scheduler.pending.has(client) && !client.paint(now)) scheduler.pending.delete(client)
+        }
+      } finally {
+        scheduler.painting = false
+        // Returning false only disarms the clock; it does not unregister a task.
+        stopIfIdle(scheduler)
       }
-      if (scheduler.pending.size === 0) {
-        scheduler.taskId = null
-        return false
-      }
-      return true
+      return scheduler.pending.size !== 0
     },
   })
 }
@@ -210,6 +225,7 @@ function schedulerFor(root: HTMLElement): Scheduler | null {
       clients: new Set(),
       pending: new Set(),
       taskId: null,
+      painting: false,
       registry: realm.CSS.highlights,
       window: win,
       coordinator: FrameCoordinator.forDocument(doc),
@@ -652,10 +668,7 @@ export class LogarithmicFadeController {
   }
 
   private stopIfIdle(): void {
-    if (this.scheduler.pending.size !== 0) return
-    if (this.scheduler.taskId === null) return
-    this.scheduler.coordinator.unregisterTask(this.scheduler.taskId)
-    this.scheduler.taskId = null
+    stopIfIdle(this.scheduler)
   }
 
   dispose(): void {

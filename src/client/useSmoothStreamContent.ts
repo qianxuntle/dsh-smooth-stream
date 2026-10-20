@@ -223,6 +223,29 @@ export const MAX_COMPLETION_DRAIN_CHARS_PER_FRAME = 400
  */
 export const REVEAL_MAX_GROWTH_MS = 32
 
+/** Recovery is opt-in for plain-text thinking; Markdown keeps its visual pace. */
+export const MAX_LIVE_RECOVERY_CPS = 12000
+
+/** Bounded, elapsed-time-based catch-up; never dumps an entire queued burst. */
+export function computeLiveBacklogStep(
+  backlog: number,
+  dtMs: number,
+  debt: number,
+  arrivalCps: number,
+  maxLiveLagChars: number,
+): AdaptiveQueueStep {
+  if (!Number.isFinite(maxLiveLagChars) || maxLiveLagChars <= 0
+    || backlog <= maxLiveLagChars || dtMs <= 0) {
+    return { revealChars: 0, debt: 0, speedCps: 0 }
+  }
+  const incoming = Number.isFinite(arrivalCps) ? Math.max(0, arrivalCps) : 0
+  const speedCps = Math.min(MAX_LIVE_RECOVERY_CPS,
+    incoming + (backlog - maxLiveLagChars) / CATCHUP_SECONDS)
+  const accumulated = Math.max(0, debt) + speedCps * Math.min(dtMs, REVEAL_MAX_GROWTH_MS) / 1000
+  const revealChars = Math.min(backlog, MAX_COMPLETION_DRAIN_CHARS_PER_FRAME, Math.floor(accumulated))
+  return { revealChars, debt: revealChars >= backlog ? 0 : accumulated - revealChars, speedCps }
+}
+
 export interface RevealStepInput {
   readonly backlog: number
   readonly chunkSizeEma: number
@@ -292,6 +315,8 @@ export interface UseSmoothStreamContentOptions {
    * is used. The live rate then tracks observed arrival; this is not a cap.
    */
   defaultCps?: number | undefined
+  /** Opt-in plain-text catch-up above this backlog; does not bypass offscreen holds. */
+  maxLiveLagChars?: number | undefined
   /** Written each commit with the live arrival-rate EMA for the follow lerp. */
   speedCpsRef?: { current: number } | undefined
   /** Cumulative code points that have actually committed to the display. */
@@ -322,6 +347,7 @@ export function useSmoothStreamContent(
     shouldHoldBack,
     steadyCps,
     defaultCps,
+    maxLiveLagChars,
     speedCpsRef,
     revealedCharsRef,
     revealScaleRef,
@@ -333,20 +359,31 @@ export function useSmoothStreamContent(
   // A fast provider can fill the first Host render with a large batch. Start
   // an enabled stream behind that batch so it still enters the reveal queue;
   // disabled (settled/history) content must remain immediate.
-  const initialContent = enabled ? '' : content
-  const [displayedContent, setDisplayedContent] = useState(initialContent)
+  // useRef arguments are evaluated on EVERY render. Do not repeatedly spread
+  // and count a 100k-character settled/hidden thought just to ignore the result.
+  const initialRef = useRef<{ content: string, count: number } | null>(null)
+  if (initialRef.current === null) {
+    const initialContent = enabled ? '' : content
+    initialRef.current = { content: initialContent, count: countChars(initialContent) }
+  }
+  const initial = initialRef.current
+  const [displayedContent, setDisplayedContent] = useState(initial.content)
 
-  const displayedContentRef = useRef(initialContent)
-  const displayedCountRef = useRef(countChars(initialContent))
-  const targetContentRef = useRef(initialContent)
-  const targetCharsRef = useRef([...initialContent])
-  const targetCountRef = useRef(countChars(initialContent))
+  const displayedContentRef = useRef(initial.content)
+  const displayedCountRef = useRef(initial.count)
+  const targetContentRef = useRef(initial.content)
+  // Keep code points only for unread text, not a second array of every
+  // historical thought. Counts remain absolute for the follower contract.
+  const targetCharsRef = useRef<string[]>([])
+  const targetBaseCountRef = useRef(initial.count)
+  const targetCountRef = useRef(initial.count)
 
   const emaCpsRef = useRef(seedCps)
   const lastInputTsRef = useRef(0)
-  const lastInputCountRef = useRef(countChars(initialContent))
+  const lastInputCountRef = useRef(initial.count)
   const chunkSizeEmaRef = useRef(1)
   const arrivalCpsEmaRef = useRef(seedCps)
+  const rawArrivalCpsRef = useRef(seedCps)
 
   const rafRef = useRef<number | null>(null)
   const lastFrameTsRef = useRef<number | null>(null)
@@ -383,13 +420,17 @@ export function useSmoothStreamContent(
   const syncImmediate = useCallback(
     (nextContent: string) => {
       stopFrameLoop()
-      const chars = [...nextContent]
+      const previous = targetContentRef.current
+      const count = nextContent.startsWith(previous)
+        ? targetCountRef.current + countChars(nextContent.slice(previous.length))
+        : countChars(nextContent)
       const now = performance.now()
       targetContentRef.current = nextContent
-      targetCharsRef.current = chars
-      targetCountRef.current = chars.length
+      targetCharsRef.current = []
+      targetBaseCountRef.current = count
+      targetCountRef.current = count
       displayedContentRef.current = nextContent
-      displayedCountRef.current = chars.length
+      displayedCountRef.current = count
       queueDebtRef.current = 0
       settleCpsRef.current = null
       lastDrainCpsRef.current = 0
@@ -399,8 +440,9 @@ export function useSmoothStreamContent(
       emaCpsRef.current = seedCps
       chunkSizeEmaRef.current = 1
       arrivalCpsEmaRef.current = seedCps
+      rawArrivalCpsRef.current = seedCps
       lastInputTsRef.current = now
-      lastInputCountRef.current = chars.length
+      lastInputCountRef.current = count
     },
     [seedCps, stopFrameLoop],
   )
@@ -425,6 +467,8 @@ export function useSmoothStreamContent(
       const backlog = targetCount - displayedCount
 
       if (backlog <= 0) {
+        targetCharsRef.current = []
+        targetBaseCountRef.current = targetCount
         queueDebtRef.current = 0
         settleCpsRef.current = null
         const speedOut = speedOutRef.current
@@ -507,6 +551,21 @@ export function useSmoothStreamContent(
         nextQueueDebt = step.debt
       }
 
+      // Plain-text thinking must keep up with fast providers even when the
+      // normal aesthetic cap (600 cps) is below the incoming rate. Catch up in
+      // bounded frame slices; normal Markdown and explicit steady rates retain
+      // their existing cadence. A hold veto below still wins.
+      if (!producerComplete && steadyCps === undefined && maxLiveLagChars !== undefined) {
+        const recovery = computeLiveBacklogStep(
+          backlog, growthMs, queueDebtRef.current, rawArrivalCpsRef.current, maxLiveLagChars,
+        )
+        if (recovery.revealChars > revealChars) {
+          revealChars = recovery.revealChars
+          revealSpeedCps = recovery.speedCps
+          nextQueueDebt = recovery.debt
+        }
+      }
+
       debugRuntime.reportStream(streamIdRef.current, {
         backlog,
         speedCps: revealSpeedCps,
@@ -535,7 +594,8 @@ export function useSmoothStreamContent(
       }
 
       const nextCount = displayedCount + revealChars
-      const segment = targetCharsRef.current.slice(displayedCount, nextCount).join('')
+      const base = targetBaseCountRef.current
+      const segment = targetCharsRef.current.slice(displayedCount - base, nextCount - base).join('')
       if (segment) {
         const nextDisplayed = displayedContentRef.current + segment
         displayedContentRef.current = nextDisplayed
@@ -546,12 +606,22 @@ export function useSmoothStreamContent(
         displayedCountRef.current = targetCount
         setDisplayedContent(targetContentRef.current)
       }
+      // Compact amortized, rather than retaining already-visible characters
+      // for the entire lifetime of a long reasoning block.
+      const consumed = displayedCountRef.current - targetBaseCountRef.current
+      if (displayedCountRef.current === targetCount) {
+        targetCharsRef.current = []
+        targetBaseCountRef.current = targetCount
+      } else if (consumed >= 4096) {
+        targetCharsRef.current = targetCharsRef.current.slice(consumed)
+        targetBaseCountRef.current = displayedCountRef.current
+      }
 
       rafRef.current = requestAnimationFrame(tick)
     }
 
     rafRef.current = requestAnimationFrame(tick)
-  }, [config, seedCps, stopFrameLoop, steadyCps])
+  }, [config, seedCps, stopFrameLoop, steadyCps, maxLiveLagChars])
 
   // Run AFTER the commit's DOM mutations, before paint: the follower's
   // same-task correction hook.
@@ -608,6 +678,8 @@ export function useSmoothStreamContent(
       const instantCps = (deltaChars * 1000) / deltaMs
       const normalizedInstantCps = clamp(instantCps, config.minCps, config.maxFlushCps * 3)
       const chunkEmaAlpha = 0.45
+      rawArrivalCpsRef.current += chunkEmaAlpha
+        * (clamp(instantCps, 0, MAX_LIVE_RECOVERY_CPS) - rawArrivalCpsRef.current)
       chunkSizeEmaRef.current = chunkSizeEmaRef.current * (1 - chunkEmaAlpha) + appendedCount * chunkEmaAlpha
       arrivalCpsEmaRef.current = arrivalCpsEmaRef.current * (1 - chunkEmaAlpha) + normalizedInstantCps * chunkEmaAlpha
       emaCpsRef.current = emaCpsRef.current * (1 - config.emaAlpha) + normalizedInstantCps * config.emaAlpha

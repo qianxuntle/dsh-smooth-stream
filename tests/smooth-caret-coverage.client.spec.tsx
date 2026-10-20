@@ -49,6 +49,22 @@ describe('smooth caret field recognition', () => {
     expect(isSupportedField(mount('<div class="cm-content" contenteditable="false"></div>'))).toBe(false)
   })
 
+  it('keeps native-caret opt-outs out of both runtime recognition and hiding CSS', () => {
+    for (const html of [
+      '<textarea data-native-caret></textarea>',
+      '<input type="text" data-native-caret>',
+      '<input type="password" data-native-caret>',
+      '<div data-composer-input contenteditable="true" data-native-caret><span>native</span></div>',
+      '<div class="cm-content" contenteditable="true" data-native-caret><span>native</span></div>',
+    ]) {
+      const field=mount(html)
+      expect(isSupportedField(field)).toBe(false)
+      expect(field.matches(INPUT_SELECTOR)).toBe(false)
+      expect(fieldFor(field)).toBeUndefined()
+      if(field.firstElementChild) expect(fieldFor(field.firstElementChild)).toBeUndefined()
+    }
+  })
+
   it('never takes over a terminal', () => {
     const terminal = mount('<div class="xterm"><textarea class="xterm-helper-textarea"></textarea></div>')
     const textarea = terminal.querySelector('textarea')!

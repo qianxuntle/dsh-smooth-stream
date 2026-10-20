@@ -130,6 +130,13 @@
   contain: layout;
 }
 
+/* Boundaries are measured line starts, never arbitrary source offsets. No
+   intrinsic-size guesses or offscreen placeholders: all source stays laid out. */
+.thinkChunk {
+  display: block;
+  contain: layout style;
+}
+
 .thinkBody::-webkit-scrollbar {
   width: 6px;
 }

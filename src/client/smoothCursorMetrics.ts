@@ -35,7 +35,9 @@ export function glyphSampleFor(el: HTMLElement): string {
   const value = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
     ? el.value
     : el.textContent
-  const visibleText = String(value || el.getAttribute('placeholder') || '').replace(/\s/g, '')
+  // Whitespace cannot match the CJK range: avoid copying a long field just to
+  // remove spaces before asking whether it contains a CJK glyph.
+  const visibleText = String(value || el.getAttribute('placeholder') || '')
   // CJK glyphs often come from a fallback font whose metrics differ from the
   // Latin face, so measure that face whenever the field uses it. Use the
   // script's body height rather than "Ag": the synthetic descender in "g" made
