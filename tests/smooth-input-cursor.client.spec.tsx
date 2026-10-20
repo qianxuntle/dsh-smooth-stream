@@ -75,8 +75,8 @@ function rect(left: number, top = 300, width = 400): DOMRect {
   return { left, top, x: left, y: top, width, height: 28, right: left + width, bottom: top + 28, toJSON: () => ({}) } as DOMRect
 }
 
-/** WAAPI is deliberately controlled rather than approximated with JS timers. */
-function animatedCaret() {
+/** Drive the measured caret through the same pipeline, one animation frame at a time. */
+function followCaret() {
   place(300)
   let x = 100
   const measure = vi.spyOn(geometry, 'measurePosition').mockImplementation((_field, box) => ({
@@ -85,123 +85,82 @@ function animatedCaret() {
   dispose = installSmoothInputCursor()
   composer().focus()
   tick(0)
-  tick(8)
-  const ink = caret().querySelector<HTMLElement>('.dsh-gcursor-ink')!
-  let visualX = 100
-  const visualRead = vi.fn(() => rect(visualX))
-  ink.getBoundingClientRect = visualRead
-  const cancellations: ReturnType<typeof vi.fn>[] = []
-  const animate = vi.fn((_frames: Keyframe[] | PropertyIndexedKeyframes | null, _options?: number | KeyframeAnimationOptions) => {
-    const cancel = vi.fn()
-    cancellations.push(cancel)
-    return { cancel } as unknown as Animation
-  })
-  ink.animate = animate
-  const move = (next: number, visual = visualX): void => {
-    x = next
-    visualX = visual
-    composer().dispatchEvent(new Event('input', { bubbles: true }))
-    tick(16)
+  tick(16)
+  return {
+    measure,
+    move(next: number, kind: 'input' | 'selectionchange' | 'click' = 'selectionchange') {
+      x = next
+      composer().dispatchEvent(new Event(kind, { bubbles: true }))
+    },
   }
-  return { move, animate, cancellations, measure, visualRead, ink }
 }
 
-describe('composited caret motion', () => {
-  it('animates only the child transform and retargets from current visual ink', () => {
-    const { move, animate, cancellations, visualRead } = animatedCaret()
+function left(): number {
+  return Number.parseFloat(caret().style.left)
+}
+
+describe('exponential caret follow', () => {
+  it('moves a fixed fraction of the distance every frame instead of easing over a duration', () => {
+    const { move } = followCaret()
     move(120)
-    expect(animate).toHaveBeenCalledWith([
-      { transform: 'translate3d(-20px, 0px, 0)' },
-      { transform: 'translate3d(0px, 0px, 0)' },
-    ], { duration: 80, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' })
-    expect(caret().style.left).toBe('120px')
-    move(140, 111.125)
-    expect(animate.mock.calls[1]?.[0]).toEqual([
-      { transform: 'translate3d(-28.875px, 0px, 0)' },
-      { transform: 'translate3d(0px, 0px, 0)' },
-    ])
-    expect(cancellations[0]).toHaveBeenCalledOnce()
-    expect(visualRead.mock.invocationCallOrder[1]).toBeLessThan(cancellations[0]!.mock.invocationCallOrder[0]!)
-    expect(document.getElementById('dsh-input-smooth')!.textContent).not.toMatch(/transition:(?:left|top)|will-change:left/)
+    tick(16)
+    // 16ms frames with a 60ms time constant: factor = 16 / 60.
+    expect(left()).toBeCloseTo(100 + 20 * (16 / 60), 3)
+    tick(32)
+    expect(left()).toBeGreaterThan(100)
+    expect(left()).toBeLessThan(120)
   })
 
-  it('does not restart for duplicate key/input/selection geometry and carries the field independently', () => {
-    const { move, animate, cancellations, visualRead } = animatedCaret()
+  it('uses the faster typing factor shortly after an input event', () => {
+    const { move } = followCaret()
+    move(120, 'input')
+    tick(16)
+    // 30ms while typing: the very first frame already covers 53% of the distance.
+    expect(left()).toBeCloseTo(100 + 20 * (16 / 30), 2)
+  })
+
+  it('settles inside half a pixel and stops scheduling frames once it is quiet', () => {
+    const { move } = followCaret()
     move(120)
-    for (const event of ['keydown', 'input', 'keyup', 'selectionchange']) {
-      composer().dispatchEvent(new Event(event, { bubbles: true }))
-      expect(frames).toHaveLength(1)
-      tick(24)
+    let time = 16
+    for (let i = 0; i < 60 && frames.length > 0; i++) {
+      time += 16
+      tick(time)
     }
-    expect(animate).toHaveBeenCalledOnce()
-    expect(visualRead).toHaveBeenCalledOnce()
-    expect(cancellations[0]).not.toHaveBeenCalled()
-    place(300.125, 130.0625)
-    tick(32)
-    expect(caret().style.transform).toBe('translate3d(30.0625px, 0.125px, 0)')
-    expect(animate).toHaveBeenCalledOnce()
-    expect(cancellations[0]).not.toHaveBeenCalled()
-  })
-
-  it('snaps gracefully when WAAPI is unavailable', () => {
-    const { move, ink, animate } = animatedCaret()
-    Object.defineProperty(ink, 'animate', { value: undefined, configurable: true })
-    move(120)
-    expect(caret().style.left).toBe('120px')
-    expect(ink.style.transform).toBe('')
-    expect(animate).not.toHaveBeenCalled()
-    expect(frames).toHaveLength(1)
-  })
-
-  it('cancels on click, composition, blur and disposal', () => {
-    const { move, animate, cancellations, ink } = animatedCaret()
-    move(120)
-    composer().click()
-    tick(24)
-    expect(cancellations[0]).toHaveBeenCalledOnce()
-    expect(animate).toHaveBeenCalledOnce()
-    move(140)
-    composer().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
-    expect(cancellations[1]).toHaveBeenCalledOnce()
-    composer().dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
-    tick(32)
-    expect(animate).toHaveBeenCalledTimes(2)
-    move(160)
-    composer().blur()
-    expect(cancellations[2]).toHaveBeenCalledOnce()
-    composer().focus()
-    tick(40)
-    move(180)
-    dispose!()
-    dispose = undefined
-    expect(cancellations[3]).toHaveBeenCalledOnce()
-    expect(ink.isConnected).toBe(false)
+    expect(left()).toBe(120)
     expect(frames).toHaveLength(0)
   })
 
-  it('caches the reduced-motion query, subscribes, and snaps on preference changes', () => {
-    let listener: ((event: MediaQueryListEvent) => void) | undefined
-    const remove = vi.fn()
-    const matchMedia = vi.fn(() => ({ matches: false,
-      addEventListener: (_type: string, callback: typeof listener) => { listener = callback },
-      removeEventListener: remove,
-    }))
-    vi.stubGlobal('matchMedia', matchMedia)
-    const { move, animate, cancellations } = animatedCaret()
+  it('places the caret instantly on first appearance and after a field switch', () => {
+    place(300)
+    let x = 100
+    const measure = vi.spyOn(geometry, 'measurePosition').mockImplementation(() => ({ x, y: 300, width: 2, height: 20 }))
+    dispose = installSmoothInputCursor()
+    composer().focus()
+    tick(0)
+    expect(left()).toBe(100)
+
+    const second = document.createElement('textarea')
+    second.getBoundingClientRect = () => rect(500)
+    document.body.appendChild(second)
+    x = 500
+    second.focus()
+    tick(16)
+    // Switching fields is a jump, not a flight across the page.
+    expect(left()).toBe(500)
+    expect(measure).toHaveBeenCalled()
+  })
+
+  it('snaps instead of interpolating under prefers-reduced-motion', () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    const { move } = followCaret()
     move(120)
-    listener!({ matches: true } as MediaQueryListEvent)
-    expect(cancellations[0]).toHaveBeenCalledOnce()
-    move(140)
-    expect(animate).toHaveBeenCalledOnce()
-    expect(caret().style.left).toBe('140px')
-    expect(matchMedia).toHaveBeenCalledOnce()
-    dispose!()
-    dispose = undefined
-    expect(remove).toHaveBeenCalledWith('change', listener)
+    tick(16)
+    expect(left()).toBe(120)
   })
 
   it('shares one frame and one field rect between event measurement and following', () => {
-    const { measure } = animatedCaret()
+    const { measure } = followCaret()
     const read = vi.spyOn(composer(), 'getBoundingClientRect')
     composer().dispatchEvent(new Event('input', { bubbles: true }))
     composer().dispatchEvent(new Event('keyup', { bubbles: true }))
@@ -216,7 +175,7 @@ describe('composited caret motion', () => {
   })
 
   it('detects same-length native programmatic values while following', () => {
-    const { measure } = animatedCaret()
+    const { measure } = followCaret()
     composer().value = 'aa'
     tick(16)
     measure.mockClear()
@@ -264,7 +223,7 @@ describe('progressive anchor positioning', () => {
   it('preserves anchor names and priority, restores on composition, blur and disposal', () => {
     enableAnchors()
     composer().style.setProperty('anchor-name', '--existing, --other', 'important')
-    animatedCaret()
+    followCaret()
     const field = composer()
     const applied = field.style.getPropertyValue('anchor-name')
     expect(applied).toMatch(/^--existing, --other, --dsh-caret-/)
@@ -288,7 +247,7 @@ describe('progressive anchor positioning', () => {
   it('releases anchors on field changes and idle native opt-out, then rebinds', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     enableAnchors()
-    animatedCaret()
+    followCaret()
     const first = composer()
     const second = document.createElement('textarea')
     second.getBoundingClientRect = () => rect(100)
@@ -309,16 +268,16 @@ describe('progressive anchor positioning', () => {
 
   it('does not overwrite later external anchor edits', () => {
     enableAnchors()
-    animatedCaret()
+    followCaret()
     composer().style.setProperty('anchor-name', '--external', 'important')
     composer().blur()
     expect(composer().style.getPropertyValue('anchor-name')).toBe('--external')
     expect(composer().style.getPropertyPriority('anchor-name')).toBe('important')
   })
 
-  it('writes relative targets without double carrying browser-tracked motion into FLIP', () => {
+  it('writes relative targets without double carrying browser-tracked motion', () => {
     enableAnchors()
-    const { move, animate, measure, ink } = animatedCaret()
+    const { move, measure } = followCaret()
     expect(caret().style.left).toBe('0px')
     expect(caret().style.top).toBe('0px')
     place(345, 230)
@@ -327,14 +286,13 @@ describe('progressive anchor positioning', () => {
     expect(fieldRead).not.toHaveBeenCalled()
     expect(caret().style.transform).toBe('')
     measure.mockReturnValue({ x: 250, y: 345, width: 2, height: 20 })
-    ink.getBoundingClientRect = () => rect(230, 345)
     move(250)
-    expect(caret().style.left).toBe('20px')
+    tick(16)
+    expect(left()).toBeGreaterThan(0)
+    expect(left()).toBeLessThan(20)
+    for (let time = 32; time < 560; time += 16) tick(time)
+    expect(left()).toBe(20)
     expect(caret().style.top).toBe('0px')
-    expect(animate.mock.calls[0]?.[0]).toEqual([
-      { transform: 'translate3d(-20px, 0px, 0)' },
-      { transform: 'translate3d(0px, 0px, 0)' },
-    ])
   })
 })
 
@@ -358,7 +316,7 @@ describe('smooth input cursor', () => {
   })
 
   it('restores hidden same-target geometry after selection and scroll recovery', () => {
-    const { measure } = animatedCaret()
+    const { measure } = followCaret()
     measure.mockReturnValueOnce(null)
     document.dispatchEvent(new Event('selectionchange'))
     tick(16)
@@ -369,7 +327,7 @@ describe('smooth input cursor', () => {
   })
 
   it('skips unrelated scrolling but remeasures ancestor and nested editor scrolling', () => {
-    const { measure } = animatedCaret()
+    const { measure } = followCaret()
     tick(501)
     measure.mockClear()
     const unrelated = document.createElement('div')
@@ -421,19 +379,13 @@ describe('smooth input cursor', () => {
     expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(false)
   })
 
-  it('snaps when clicking within the same field without changing selection', () => {
-    place(300)
-    dispose = installSmoothInputCursor()
-    const field = composer()
-    field.value = 'hello'
-    field.focus()
-    tick()
-    tick()
-    field.setSelectionRange(0, 0)
-    field.click()
-    tick()
-    expect(caret().classList.contains('dsh-jump')).toBe(true)
-    expect(field.selectionStart).toBe(0)
+  it('follows a clicked caret position instead of teleporting there', () => {
+    const { move } = followCaret()
+    move(200, 'click')
+    tick(16)
+    expect(left()).toBeGreaterThan(100)
+    expect(left()).toBeLessThan(200)
+    expect(caret().classList.contains('dsh-jump')).toBe(false)
   })
 
   it('follows a composer that moves without any event', () => {
@@ -550,20 +502,24 @@ describe('smooth input cursor', () => {
     vi.useRealTimers()
   })
 
-  it('blinks at timer intervals and shows the caret immediately on input', () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+  it('breathes while idle and pins the caret solid while moving', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     place(300)
     dispose = installSmoothInputCursor()
     composer().focus()
     composer().dispatchEvent(new FocusEvent('focus', { bubbles: true }))
     tick(0)
-
-    vi.advanceTimersByTime(500)
-    expect(caret().classList.contains('dsh-blink-off')).toBe(true)
-    vi.advanceTimersByTime(500)
-    expect(caret().classList.contains('dsh-blink-off')).toBe(false)
+    expect(caret().classList.contains('dsh-moving')).toBe(true)
+    expect(caret().classList.contains('dsh-breathing')).toBe(false)
+    vi.advanceTimersByTime(300)
+    expect(caret().classList.contains('dsh-breathing')).toBe(true)
+    expect(caret().classList.contains('dsh-moving')).toBe(false)
     composer().dispatchEvent(new Event('input', { bubbles: true }))
-    expect(caret().classList.contains('dsh-blink-off')).toBe(false)
+    expect(caret().classList.contains('dsh-breathing')).toBe(false)
+    expect(caret().classList.contains('dsh-moving')).toBe(true)
+    vi.advanceTimersByTime(300)
+    expect(caret().classList.contains('dsh-breathing')).toBe(true)
     vi.useRealTimers()
   })
 })
+
