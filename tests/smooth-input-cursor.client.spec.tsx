@@ -362,7 +362,7 @@ describe('progressive anchor positioning', () => {
     vi.stubGlobal('CSS', { supports: vi.fn(() => true) })
   }
 
-  it('preserves anchor names and priority, restores on composition, blur and disposal', () => {
+  it('preserves anchor names and priority through composition, restores on blur and disposal', () => {
     enableAnchors()
     composer().style.setProperty('anchor-name', '--existing, --other', 'important')
     followCaret()
@@ -372,7 +372,8 @@ describe('progressive anchor positioning', () => {
     expect(field.style.getPropertyPriority('anchor-name')).toBe('important')
     expect(caret().parentElement?.className).toBe('dsh-gcursor-carrier')
     field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
-    expect(field.style.getPropertyValue('anchor-name')).toBe('--existing, --other')
+    expect(field.style.getPropertyValue('anchor-name')).toBe(applied)
+    expect(caret().classList.contains('dsh-hidden')).toBe(false)
     field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
     tick(24)
     expect(field.style.getPropertyValue('anchor-name')).toBe(applied)
@@ -496,32 +497,196 @@ describe('smooth input cursor', () => {
     tick(510)
     expect(measure).toHaveBeenCalledOnce()
   })
-  it('hands the caret to the native editor throughout IME composition', () => {
+  it.each(['textarea', 'contenteditable'] as const)('smoothly follows %s IME n → ni → 你 and commit without changing native text or selection', kind => {
     place(300)
+    if (kind === 'contenteditable') {
+      document.body.innerHTML = '<div data-composer-input contenteditable="true" tabindex="0">x</div>'
+    }
+    const field = document.querySelector<HTMLElement>('[data-composer-input]')!
+    field.getBoundingClientRect = () => rect(100)
+    let x = 100
+    const measure = vi.spyOn(geometry, 'measurePosition').mockImplementation(() => ({ x, y: 300, width: 2, height: 20 }))
     dispose = installSmoothInputCursor()
-    const field = composer()
-    field.value = 'hello'
     field.focus()
-    field.setSelectionRange(2, 2)
-    tick()
-
+    tick(0)
+    tick(16)
     field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
     expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(true)
-    expect(caret().classList.contains('dsh-hidden')).toBe(true)
-    field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }))
-    tick()
-    expect(caret().classList.contains('dsh-hidden')).toBe(true)
-    expect(field.selectionStart).toBe(2)
-
-    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
-    tick()
-    expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(false)
     expect(caret().classList.contains('dsh-hidden')).toBe(false)
-    expect(caret().style.transitionProperty).toBe('none')
-    expect(field.selectionStart).toBe(2)
+    for (const [index, text] of ['n', 'ni', '你'].entries()) {
+      if (kind === 'textarea') {
+        const input = field as HTMLTextAreaElement
+        input.value = text
+        input.setSelectionRange(text.length, text.length)
+      } else {
+        field.textContent = text
+        window.getSelection()!.collapse(field.firstChild, text.length)
+      }
+      x = 120 + index * 20
+      measure.mockClear()
+      field.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: text }))
+      field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, data: text }))
+      tick(24 + index * 8)
+      expect(measure).toHaveBeenCalled()
+      expect(left()).toBe(x)
+      expect(caret().style.transitionProperty).toBe('')
+      expect(caret().classList.contains('dsh-hidden')).toBe(false)
+      expect(caret().classList.contains('dsh-jump')).toBe(false)
+      if (kind === 'textarea') {
+        expect((field as HTMLTextAreaElement).value).toBe(text)
+        expect((field as HTMLTextAreaElement).selectionStart).toBe(text.length)
+        expect((field as HTMLTextAreaElement).selectionEnd).toBe(text.length)
+      } else {
+        expect(field.textContent).toBe(text)
+        expect(window.getSelection()!.anchorNode).toBe(field.firstChild)
+        expect(window.getSelection()!.anchorOffset).toBe(text.length)
+        expect(window.getSelection()!.isCollapsed).toBe(true)
+      }
+    }
+    x = 190
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你' }))
+    tick(56)
+    expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(false)
+    expect(left()).toBe(190)
+    expect(caret().style.transitionProperty).toBe('')
+    expect(caret().classList.contains('dsh-jump')).toBe(false)
+    expect(kind === 'textarea' ? (field as HTMLTextAreaElement).value : field.textContent).toBe('你')
+    expect(kind === 'textarea' ? (field as HTMLTextAreaElement).selectionStart : window.getSelection()!.anchorOffset).toBe(1)
   })
 
-  it('cleans up native composition mode on blur and disposal', () => {
+  it('remeasures empty compositionupdate events and never blinks idle during composition', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const { measure } = followCaret()
+    composer().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    tick(24)
+    vi.advanceTimersByTime(1000)
+    tick(1100)
+    expect(caret().classList.contains('dsh-smooth-blink')).toBe(false)
+    measure.mockReturnValue({ x: 170, y: 300, width: 2, height: 20 }).mockClear()
+    composer().dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: '' }))
+    tick(1116)
+    expect(measure).toHaveBeenCalled()
+    expect(left()).toBe(170)
+    expect(caret().style.transitionProperty).toBe('')
+    expect(caret().classList.contains('dsh-hidden')).toBe(false)
+  })
+
+  it.each([null, { x: Number.NaN, y: 300, width: 2, height: 20 }])('uses native fallback only for invalid IME geometry %j and snaps recovery', invalid => {
+    const { measure } = followCaret()
+    const field = composer()
+    field.value = 'ni'
+    field.setSelectionRange(2, 2)
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    measure.mockReturnValue(invalid)
+    field.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: 'ni' }))
+    tick(24)
+    expect(caret().classList.contains('dsh-hidden')).toBe(true)
+    expect(field.hasAttribute('data-dsh-smooth-native-caret')).toBe(true)
+    expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(true)
+    const css = document.getElementById('dsh-input-smooth')!.textContent!
+    expect(css).toMatch(/\[data-dsh-smooth-native-caret\][^{]*\{[^}]*caret-color:\s*auto/)
+    expect(css).not.toMatch(/\[data-dsh-smooth-composing\][^{]*\{[^}]*caret-color:\s*auto/)
+    measure.mockReturnValue({ x: 210, y: 300, width: 2, height: 20 })
+    field.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: '' }))
+    tick(32)
+    expect(field.hasAttribute('data-dsh-smooth-native-caret')).toBe(false)
+    expect(caret().classList.contains('dsh-hidden')).toBe(false)
+    expect(left()).toBe(210)
+    expect(caret().style.transitionProperty).toBe('none')
+    measure.mockReturnValue({ x: 230, y: 300, width: 2, height: 20 })
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你' }))
+    tick(40)
+    expect(caret().style.transitionProperty).toBe('')
+    expect(field.value).toBe('ni')
+    expect(field.selectionStart).toBe(2)
+    expect(field.selectionEnd).toBe(2)
+  })
+
+  it.each(['blur', 'dispose', 'readonly', 'opt-out', 'field switch'] as const)('cleans composition and native fallback state on %s', action => {
+    const { measure } = followCaret()
+    const field = composer()
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    measure.mockReturnValue(null)
+    field.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true }))
+    tick(24)
+    expect(field.hasAttribute('data-dsh-smooth-native-caret')).toBe(true)
+    if (action === 'blur') field.blur()
+    else if (action === 'dispose') { dispose!(); dispose = undefined }
+    else if (action === 'field switch') {
+      const second = document.createElement('textarea')
+      second.getBoundingClientRect = () => rect(400)
+      document.body.appendChild(second)
+      second.focus()
+    } else {
+      if (action === 'readonly') field.readOnly = true
+      else field.setAttribute('data-native-caret', '')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    tick(32)
+    expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(false)
+    expect(field.hasAttribute('data-dsh-smooth-native-caret')).toBe(false)
+  })
+
+  it.each(['readonly', 'disabled', 'native opt-out'] as const)('clears compositionend while %s is temporarily enabled before the next frame', mode => {
+    followCaret()
+    const field = composer()
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    if (mode === 'readonly') field.readOnly = true
+    else if (mode === 'disabled') field.disabled = true
+    else field.setAttribute('data-native-caret', '')
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你' }))
+    expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(false)
+    if (mode === 'readonly') field.readOnly = false
+    else if (mode === 'disabled') field.disabled = false
+    else field.removeAttribute('data-native-caret')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    tick(32)
+    expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(false)
+    expect(field.hasAttribute('data-dsh-smooth-native-caret')).toBe(false)
+  })
+
+  it('cleans composition for an inherited disabled fieldset and reactivates after enabling', () => {
+    followCaret()
+    const field = composer()
+    const fieldset = document.createElement('fieldset')
+    field.parentElement!.appendChild(fieldset)
+    fieldset.appendChild(field)
+    field.focus()
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    fieldset.disabled = true
+    expect(field.disabled).toBe(false)
+    expect(field.matches(':disabled')).toBe(true)
+    tick(32)
+    expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(false)
+    expect(caret().classList.contains('dsh-hidden')).toBe(true)
+    fieldset.disabled = false
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    tick(48)
+    expect(caret().classList.contains('dsh-hidden')).toBe(false)
+  })
+
+  it('keeps reduced-motion IME updates and commit snapped without modifying native selection', () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    const { measure } = followCaret()
+    const field = composer()
+    field.value = '你'
+    field.setSelectionRange(1, 1)
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    for (const [index, kind] of ['compositionupdate', 'compositionend'].entries()) {
+      measure.mockReturnValue({ x: 150 + index * 20, y: 300, width: 2, height: 20 })
+      field.dispatchEvent(new CompositionEvent(kind, { bubbles: true, data: '你' }))
+      tick(24 + index * 8)
+      expect(left()).toBe(150 + index * 20)
+      expect(caret().style.transitionProperty).toBe('none')
+      expect(caret().classList.contains('dsh-hidden')).toBe(false)
+      expect(field.value).toBe('你')
+      expect(field.selectionStart).toBe(1)
+      expect(field.selectionEnd).toBe(1)
+    }
+    expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(false)
+  })
+
+  it('cleans up composition state on blur and disposal even before measurement', () => {
     place(300)
     dispose = installSmoothInputCursor()
     const field = composer()

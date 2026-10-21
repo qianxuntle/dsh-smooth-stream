@@ -26,6 +26,7 @@ import { measurePosition } from './smoothCursorGeometry.ts'
 
 const STYLE_ID = 'dsh-input-smooth'
 const CURSOR_CLASS = 'dsh-gcursor'
+const NATIVE_FALLBACK_ATTRIBUTE = 'data-dsh-smooth-native-caret'
 let anchorSequence = 0
 const RUNTIME_KEY = '__dshSmoothInputCursorRuntime__'
 const FOLLOW_QUIET_MS = 500
@@ -55,8 +56,10 @@ interface CaretGeometry {
 const CSS = [
   // 1) Hide the native caret on every supported control.
   `${INPUT_SELECTOR}{caret-color:transparent!important}`,
-  // 2) Hand it back while an IME composes.
-  `${INPUT_SELECTOR.split(',').map(selector => `${selector}[data-dsh-smooth-composing]`).join(',')}{caret-color:auto!important}`,
+  // 2) IME keeps the native editor/selection for candidate placement, but can
+  //    use the same smooth overlay. Restore native paint only if measurement
+  //    fails; caret-color alone never moves the actual composition selection.
+  `${INPUT_SELECTOR.split(',').map(selector => `${selector}[${NATIVE_FALLBACK_ATTRIBUTE}]`).join(',')}{caret-color:auto!important}`,
   '[data-composer-card] textarea::placeholder,[data-question-key] input[type=text]::placeholder{transition:opacity .2s ease}',
   '[data-composer-card] textarea:focus::placeholder,[data-question-key] input[type=text]:focus::placeholder{opacity:.4}',
   // 3) Upstream smooth movement and blinking, with plugin-scoped names. Native
@@ -112,6 +115,17 @@ export function installSmoothInputCursor(): () => void {
   let cursor: HTMLDivElement | undefined
   let activeField: CursorField | undefined
   let composingField: CursorField | undefined
+  let nativeFallbackField: CursorField | undefined
+  const setNativeFallback = (field?: CursorField): void => {
+    if (nativeFallbackField === field) return
+    nativeFallbackField?.removeAttribute(NATIVE_FALLBACK_ATTRIBUTE)
+    nativeFallbackField = field
+    field?.setAttribute(NATIVE_FALLBACK_ATTRIBUTE, '')
+  }
+  const clearComposition = (): void => {
+    composingField?.removeAttribute('data-dsh-smooth-composing')
+    composingField = undefined
+  }
   let frame = 0
   let dirty = false
   let snap = true
@@ -183,7 +197,7 @@ export function installSmoothInputCursor(): () => void {
     cursor?.classList.add('dsh-moving')
     blinkTimer = setTimeout(() => {
       blinkTimer = undefined
-      if (!cursor || cursor.classList.contains('dsh-hidden')) return
+      if (!cursor || cursor.classList.contains('dsh-hidden') || composingField === activeField) return
       cursor.classList.remove('dsh-moving')
       cursor.classList.add('dsh-smooth-blink')
     }, BLINK_DELAY_MS)
@@ -217,6 +231,8 @@ export function installSmoothInputCursor(): () => void {
     frame = 0
     following = false
     lastMotionAt = undefined
+    clearComposition()
+    setNativeFallback()
     if (cursor) cursor.style.transitionProperty = 'none'
     fieldResizeObserver?.disconnect()
     mutations?.disconnect()
@@ -230,10 +246,12 @@ export function installSmoothInputCursor(): () => void {
     const caret = getCursor()
     const position = measurePosition(field, box)
     if (!position || ![position.x, position.y, position.height, position.width].every(Number.isFinite)) {
+      setNativeFallback(field)
       caret.style.transitionProperty = 'none'
       caret.classList.add('dsh-hidden')
       return
     }
+    setNativeFallback()
     const positionGeometry: CaretGeometry = {
       x: Math.round(position.x * 10) / 10,
       y: Math.round(position.y * 10) / 10,
@@ -282,7 +300,7 @@ export function installSmoothInputCursor(): () => void {
       delete cursor.dataset.clearJump
     }
     const field = activeField
-    if (!field || field === composingField) return
+    if (!field) return
     if (!field.isConnected || document.activeElement !== field || !isSupportedField(field)) {
       activeField = undefined
       stop()
@@ -339,7 +357,6 @@ export function installSmoothInputCursor(): () => void {
       snap = true
       getCursor().classList.add('dsh-jump')
     }
-    if (field === composingField) return
     bindAnchor(field)
     fieldResizeObserver?.observe(field)
     if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) {
@@ -354,8 +371,7 @@ export function installSmoothInputCursor(): () => void {
   }
   const onBlur = (event: FocusEvent): void => {
     if (!activeField || (event.target !== activeField && fieldOf(event.target) !== activeField)) return
-    composingField?.removeAttribute('data-dsh-smooth-composing')
-    composingField = activeField = undefined
+    activeField = undefined
     stop()
   }
   const onFieldEvent = (event: Event): void => {
@@ -381,20 +397,29 @@ export function installSmoothInputCursor(): () => void {
   const onCompositionStart = (event: Event): void => {
     const field = fieldOf(event.target)
     if (!field) return
-    composingField?.removeAttribute('data-dsh-smooth-composing')
+    // Keep the real editor and its selection untouched: they still own the
+    // composition text and native candidate-window placement. Only caret paint
+    // is replaced, so preedit updates can use the same transition as typing.
+    activateField(field)
+    clearComposition()
     composingField = field
     field.setAttribute('data-dsh-smooth-composing', '')
-    activateField(field)
-    stop()
+    stopBlinking()
+    getCursor().classList.add('dsh-moving')
   }
   const onCompositionEnd = (event: Event): void => {
-    if (!composingField || fieldOf(event.target) !== composingField) return
-    composingField.removeAttribute('data-dsh-smooth-composing')
-    composingField = undefined
-    snap = true
-    getCursor().classList.add('dsh-jump')
-    delete getCursor().dataset.clearJump
-    if (activeField) activateField(activeField)
+    if (!composingField || (event.target !== composingField
+      && !(event.target instanceof Node && composingField.contains(event.target)))) return
+    // Eligibility may change before compositionend (readonly, disabled, native
+    // opt-out). Match the original field identity so its state cannot get stuck.
+    clearComposition()
+    // The committed glyph can have a different width from its pinyin preedit.
+    // Retarget from the currently painted caret; never hide/snap at commit.
+    if (activeField && isSupportedField(activeField)) activateField(activeField)
+    else {
+      activeField = undefined
+      stop()
+    }
   }
   const onLayoutTransitionEnd = (event: Event): void => {
     if (activeField && event.target instanceof Element && event.target.contains(activeField)) onLayoutChange()
@@ -413,7 +438,7 @@ export function installSmoothInputCursor(): () => void {
   if (typeof ResizeObserver !== 'undefined') fieldResizeObserver = new ResizeObserver(onAnyChange)
   document.addEventListener('focus', onFocus, true)
   document.addEventListener('blur', onBlur, true)
-  for (const event of ['input', 'keyup', 'keydown', 'click']) document.addEventListener(event, onFieldEvent, true)
+  for (const event of ['input', 'keyup', 'keydown', 'click', 'compositionupdate']) document.addEventListener(event, onFieldEvent, true)
   document.addEventListener('compositionstart', onCompositionStart, true)
   document.addEventListener('compositionend', onCompositionEnd, true)
   document.addEventListener('selectionchange', onAnyChange)
@@ -429,7 +454,7 @@ export function installSmoothInputCursor(): () => void {
     const focused = fieldOf(document.activeElement)
     if (!activeField && focused && !composingField) activateField(focused)
     const field = activeField
-    if (!field || composingField || frame) return
+    if (!field || frame) return
     if (changed(field)) scheduleUpdate()
     else if (!anchorSupported && lastBox) {
       const box = field.getBoundingClientRect()
@@ -440,7 +465,7 @@ export function installSmoothInputCursor(): () => void {
     dispose: () => {
       document.removeEventListener('focus', onFocus, true)
       document.removeEventListener('blur', onBlur, true)
-      for (const event of ['input', 'keyup', 'keydown', 'click']) document.removeEventListener(event, onFieldEvent, true)
+      for (const event of ['input', 'keyup', 'keydown', 'click', 'compositionupdate']) document.removeEventListener(event, onFieldEvent, true)
       document.removeEventListener('compositionstart', onCompositionStart, true)
       document.removeEventListener('compositionend', onCompositionEnd, true)
       document.removeEventListener('selectionchange', onAnyChange)
@@ -449,8 +474,7 @@ export function installSmoothInputCursor(): () => void {
       document.removeEventListener('transitioncancel', onLayoutTransitionEnd, true)
       window.removeEventListener('resize', onLayoutChange)
       motionQuery?.removeEventListener?.('change', onMotionChange)
-      composingField?.removeAttribute('data-dsh-smooth-composing')
-      activeField = composingField = undefined
+      activeField = undefined
       stop()
       clearInterval(driftTimer)
       stopBlinking()

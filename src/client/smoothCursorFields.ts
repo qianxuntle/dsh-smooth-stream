@@ -23,8 +23,8 @@ export const CONTENTEDITABLE_SELECTORS = [
 
 /** Every control whose native caret the smooth caret replaces. */
 export const INPUT_SELECTOR = [
-  'textarea:not(.xterm-helper-textarea):not([data-native-caret])',
-  ...SUPPORTED_INPUT_TYPES.map(type => `input[type=${type}]:not([data-native-caret])`),
+  'textarea:not(.xterm-helper-textarea):not([data-native-caret]):not([readonly]):enabled',
+  ...SUPPORTED_INPUT_TYPES.map(type => `input[type=${type}]:not([data-native-caret]):not([readonly]):enabled`),
   ...CONTENTEDITABLE_SELECTORS.map(selector => `${selector}:not([data-native-caret])`),
 ].join(',')
 
@@ -38,9 +38,9 @@ function isTerminalField(element: Element): boolean {
 export function isSupportedField(element: Element): element is CursorField {
   if (isTerminalField(element)) return false
   if (element.matches('[data-native-caret]')) return false
-  if (typeof HTMLTextAreaElement !== 'undefined' && element instanceof HTMLTextAreaElement) return true
+  if (typeof HTMLTextAreaElement !== 'undefined' && element instanceof HTMLTextAreaElement) return !element.readOnly && !element.matches(':disabled')
   if (typeof HTMLInputElement !== 'undefined' && element instanceof HTMLInputElement) {
-    return (SUPPORTED_INPUT_TYPES as readonly string[]).includes((element.type || 'text').toLowerCase())
+    return !element.readOnly && !element.matches(':disabled') && (SUPPORTED_INPUT_TYPES as readonly string[]).includes((element.type || 'text').toLowerCase())
   }
   if (typeof HTMLElement !== 'undefined' && element instanceof HTMLElement) {
     return CONTENTEDITABLE_SELECTORS.some(selector => element.matches(selector))
