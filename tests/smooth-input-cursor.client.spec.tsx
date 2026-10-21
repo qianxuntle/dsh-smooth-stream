@@ -99,34 +99,63 @@ function left(): number {
   return Number.parseFloat(caret().style.left)
 }
 
-describe('exponential caret follow', () => {
-  it('moves a fixed fraction of the distance every frame instead of easing over a duration', () => {
+describe('CSS caret target transitions', () => {
+  // jsdom does not render CSS transitions: these assertions cover target writes
+  // and the browser animation contract, not the visual interpolation itself.
+  it.each([8, 16, 33, 120])('writes navigation targets immediately at a %ims rAF interval with an 80ms CSS contract', interval => {
     const { move } = followCaret()
     move(120)
-    tick(16)
-    // 16ms frames with a 60ms time constant: factor = 16 / 60.
-    expect(left()).toBeCloseTo(100 + 20 * (16 / 60), 3)
-    tick(32)
-    expect(left()).toBeGreaterThan(100)
-    expect(left()).toBeLessThan(120)
+    tick(16 + interval)
+    expect(left()).toBe(120)
+    expect(caret().style.transitionProperty).toBe('')
+    const css = document.getElementById('dsh-input-smooth')!.textContent!
+    const rule = css.match(/\.dsh-gcursor\s*\{([^}]+)\}/)![1]!
+    expect(rule).toMatch(/transition:\s*all 80ms(?:;|$)/)
   })
 
-  it('uses the faster typing factor shortly after an input event', () => {
+  it('redirects continuous same-line input to each latest target without JS interpolation', () => {
+    const { move } = followCaret()
+    for (const [time, x] of [[24, 120], [32, 150], [40, 135]] as const) {
+      move(x, 'input')
+      tick(time)
+      expect(left()).toBe(x)
+      expect(caret().style.transitionProperty).toBe('')
+    }
+  })
+
+  it('does not rewrite a repeated target or reset its active transition', () => {
     const { move } = followCaret()
     move(120, 'input')
-    tick(16)
-    // 30ms while typing: the very first frame already covers 53% of the distance.
-    expect(left()).toBeCloseTo(100 + 20 * (16 / 30), 2)
+    tick(24)
+    const leftWrite = vi.spyOn(caret().style, 'left', 'set')
+    const topWrite = vi.spyOn(caret().style, 'top', 'set')
+    const transitionWrite = vi.spyOn(caret().style, 'transitionProperty', 'set')
+    move(120, 'input')
+    tick(32)
+    move(120)
+    tick(40)
+    expect(leftWrite).not.toHaveBeenCalled()
+    expect(topWrite).not.toHaveBeenCalled()
+    expect(transitionWrite).not.toHaveBeenCalled()
+    expect(caret().style.transitionProperty).toBe('')
   })
 
-  it('settles inside half a pixel and stops scheduling frames once it is quiet', () => {
+  it('writes geometry targets and restores upstream all-properties transitions', () => {
+    const { measure, move } = followCaret()
+    measure.mockReturnValue({ x: 120, y: 300, width: 3, height: 24 })
+    move(120, 'input')
+    tick(24)
+    expect(left()).toBe(120)
+    expect(caret().style.width).toBe('3px')
+    expect(caret().style.height).toBe('24px')
+    expect(caret().style.transitionProperty).toBe('')
+  })
+
+  it('stops scheduling frames once the field is quiet', () => {
     const { move } = followCaret()
     move(120)
-    let time = 16
-    for (let i = 0; i < 60 && frames.length > 0; i++) {
-      time += 16
-      tick(time)
-    }
+    tick(24)
+    tick(600)
     expect(left()).toBe(120)
     expect(frames).toHaveLength(0)
   })
@@ -139,6 +168,7 @@ describe('exponential caret follow', () => {
     composer().focus()
     tick(0)
     expect(left()).toBe(100)
+    expect(caret().style.transitionProperty).toBe('none')
 
     const second = document.createElement('textarea')
     second.getBoundingClientRect = () => rect(500)
@@ -148,6 +178,7 @@ describe('exponential caret follow', () => {
     tick(16)
     // Switching fields is a jump, not a flight across the page.
     expect(left()).toBe(500)
+    expect(caret().style.transitionProperty).toBe('none')
     expect(measure).toHaveBeenCalled()
   })
 
@@ -157,6 +188,117 @@ describe('exponential caret follow', () => {
     move(120)
     tick(16)
     expect(left()).toBe(120)
+    expect(caret().style.transitionProperty).toBe('none')
+  })
+
+  it('responds dynamically to reduced-motion changes and resumes transitions when disabled', () => {
+    const query = new EventTarget()
+    Object.assign(query, { matches: false })
+    vi.stubGlobal('matchMedia', vi.fn(() => query))
+    const { move } = followCaret()
+    move(120, 'input')
+    tick(24)
+    expect(caret().style.transitionProperty).toBe('')
+    Object.assign(query, { matches: true })
+    query.dispatchEvent(Object.assign(new Event('change'), { matches: true }))
+    tick(32)
+    expect(left()).toBe(120)
+    expect(caret().style.transitionProperty).toBe('none')
+    move(140, 'input')
+    tick(40)
+    expect(left()).toBe(140)
+    expect(caret().style.transitionProperty).toBe('none')
+    Object.assign(query, { matches: false })
+    query.dispatchEvent(Object.assign(new Event('change'), { matches: false }))
+    tick(48)
+    move(160, 'input')
+    tick(56)
+    expect(left()).toBe(160)
+    expect(caret().style.transitionProperty).toBe('')
+  })
+
+  it.each([10, 20, 80])('retains upstream smooth animation across an input line change of %ipx', delta => {
+    const { measure, move } = followCaret()
+    measure.mockReturnValue({ x: 100, y: 300 + delta, width: 2, height: 24 })
+    move(100, 'input')
+    tick(24)
+    expect(caret().style.top).toBe(`${300 + delta}px`)
+    // VS Code's `on` mode has no line-height threshold or typing-speed policy.
+    expect(caret().style.transitionProperty).toBe('')
+  })
+
+  it('keeps small vertical input movement animated without a distance policy', () => {
+    const { measure, move } = followCaret()
+    measure.mockReturnValue({ x: 120, y: 309, width: 2, height: 24 })
+    move(120, 'input')
+    tick(24)
+    expect(left()).toBe(120)
+    expect(caret().style.top).toBe('309px')
+    expect(caret().style.transitionProperty).toBe('')
+  })
+
+  it('snaps an internal editor scroll event even when native scroll snapshots are unchanged', () => {
+    const { measure } = followCaret()
+    measure.mockReturnValue({ x: 120, y: 280, width: 2, height: 20 })
+    composer().dispatchEvent(new Event('scroll'))
+    tick(24)
+    expect(left()).toBe(120)
+    expect(caret().style.top).toBe('280px')
+    expect(caret().style.transitionProperty).toBe('none')
+  })
+
+  it.each(['scrollTop', 'scrollLeft'] as const)('snaps when the native %s snapshot changes without a scroll event', axis => {
+    const { measure } = followCaret()
+    composer()[axis] = 20
+    measure.mockReturnValue({ x: 110, y: 280, width: 2, height: 20 })
+    tick(24)
+    expect(left()).toBe(110)
+    expect(caret().style.top).toBe('280px')
+    expect(caret().style.transitionProperty).toBe('none')
+  })
+
+  it.each(['scroll', 'resize'])('snaps measured geometry after an ancestor %s signal', kind => {
+    const { measure } = followCaret()
+    measure.mockReturnValue({ x: 130, y: 320, width: 2, height: 20 })
+    if (kind === 'scroll') composer().parentElement!.dispatchEvent(new Event('scroll'))
+    else window.dispatchEvent(new Event('resize'))
+    tick(24)
+    expect(left()).toBe(130)
+    expect(caret().style.top).toBe('320px')
+    expect(caret().style.transitionProperty).toBe('none')
+  })
+
+  it('does not turn initial or delayed ResizeObserver notifications into spurious input jumps', () => {
+    let notify = (): void => { throw new Error('ResizeObserver was not installed') }
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { notify = () => callback() }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+    const { move } = followCaret()
+    // observe() can report the initial box after rAF has already measured it.
+    notify()
+    move(120, 'input')
+    tick(24)
+    expect(left()).toBe(120)
+    expect(caret().style.transitionProperty).toBe('')
+
+    // An actual size change must snap, even without a window resize event.
+    composer().getBoundingClientRect = () => rect(100, 300, 420)
+    notify()
+    move(140, 'input')
+    tick(32)
+    expect(left()).toBe(140)
+    expect(caret().style.transitionProperty).toBe('none')
+
+    // A late notification for that already-measured size must not suppress the
+    // next ordinary keystroke's transition.
+    notify()
+    move(160, 'input')
+    tick(40)
+    expect(left()).toBe(160)
+    expect(caret().style.transitionProperty).toBe('')
   })
 
   it('shares one frame and one field rect between event measurement and following', () => {
@@ -288,11 +430,26 @@ describe('progressive anchor positioning', () => {
     measure.mockReturnValue({ x: 250, y: 345, width: 2, height: 20 })
     move(250)
     tick(16)
-    expect(left()).toBeGreaterThan(0)
-    expect(left()).toBeLessThan(20)
-    for (let time = 32; time < 560; time += 16) tick(time)
+    expect(left()).toBe(20)
+    expect(caret().style.transitionProperty).toBe('')
+    expect(caret().style.top).toBe('0px')
+
+    // Browser anchors carry the whole field. A same-local-target measurement
+    // must not rewrite the target or interrupt an in-progress CSS transition.
+    const leftWrite = vi.spyOn(caret().style, 'left', 'set')
+    const topWrite = vi.spyOn(caret().style, 'top', 'set')
+    const transitionWrite = vi.spyOn(caret().style, 'transitionProperty', 'set')
+    place(365, 260)
+    measure.mockReturnValue({ x: 280, y: 365, width: 2, height: 20 })
+    move(280, 'input')
+    tick(24)
+    expect(leftWrite).not.toHaveBeenCalled()
+    expect(topWrite).not.toHaveBeenCalled()
+    expect(transitionWrite).not.toHaveBeenCalled()
     expect(left()).toBe(20)
     expect(caret().style.top).toBe('0px')
+    expect(caret().style.transitionProperty).toBe('')
+    expect(caret().style.transform).toBe('')
   })
 })
 
@@ -360,7 +517,7 @@ describe('smooth input cursor', () => {
     tick()
     expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(false)
     expect(caret().classList.contains('dsh-hidden')).toBe(false)
-    expect(caret().classList.contains('dsh-jump')).toBe(true)
+    expect(caret().style.transitionProperty).toBe('none')
     expect(field.selectionStart).toBe(2)
   })
 
@@ -379,13 +536,12 @@ describe('smooth input cursor', () => {
     expect(field.hasAttribute('data-dsh-smooth-composing')).toBe(false)
   })
 
-  it('follows a clicked caret position instead of teleporting there', () => {
+  it('writes a clicked caret target immediately and lets CSS animate the position', () => {
     const { move } = followCaret()
     move(200, 'click')
-    tick(16)
-    expect(left()).toBeGreaterThan(100)
-    expect(left()).toBeLessThan(200)
-    expect(caret().classList.contains('dsh-jump')).toBe(false)
+    tick(24)
+    expect(left()).toBe(200)
+    expect(caret().style.transitionProperty).toBe('')
   })
 
   it('follows a composer that moves without any event', () => {
@@ -406,6 +562,17 @@ describe('smooth input cursor', () => {
     tick(32)
     expect(caret().style.transform).toBe('translate3d(0px, 340px, 0)')
     expect(caret().classList.contains('dsh-tracking')).toBe(true)
+  })
+
+  it('does not apply the upstream all-property transition to fallback container carrying', () => {
+    const { move } = followCaret()
+    move(120, 'input')
+    tick(24)
+    expect(caret().style.transitionProperty).toBe('')
+    place(350)
+    tick(40)
+    expect(caret().style.transform).toBe('translate3d(0px, 50px, 0)')
+    expect(caret().style.transitionProperty).toBe('none')
   })
 
   it('keeps sub-pixel steps that an eased movement ends on', () => {
@@ -502,7 +669,7 @@ describe('smooth input cursor', () => {
     vi.useRealTimers()
   })
 
-  it('breathes while idle and pins the caret solid while moving', () => {
+  it('uses upstream smooth blinking while idle and stays solid while moving', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     place(300)
     dispose = installSmoothInputCursor()
@@ -510,15 +677,15 @@ describe('smooth input cursor', () => {
     composer().dispatchEvent(new FocusEvent('focus', { bubbles: true }))
     tick(0)
     expect(caret().classList.contains('dsh-moving')).toBe(true)
-    expect(caret().classList.contains('dsh-breathing')).toBe(false)
-    vi.advanceTimersByTime(300)
-    expect(caret().classList.contains('dsh-breathing')).toBe(true)
+    expect(caret().classList.contains('dsh-smooth-blink')).toBe(false)
+    vi.advanceTimersByTime(550)
+    expect(caret().classList.contains('dsh-smooth-blink')).toBe(true)
     expect(caret().classList.contains('dsh-moving')).toBe(false)
     composer().dispatchEvent(new Event('input', { bubbles: true }))
-    expect(caret().classList.contains('dsh-breathing')).toBe(false)
+    expect(caret().classList.contains('dsh-smooth-blink')).toBe(false)
     expect(caret().classList.contains('dsh-moving')).toBe(true)
-    vi.advanceTimersByTime(300)
-    expect(caret().classList.contains('dsh-breathing')).toBe(true)
+    vi.advanceTimersByTime(550)
+    expect(caret().classList.contains('dsh-smooth-blink')).toBe(true)
     vi.useRealTimers()
   })
 })

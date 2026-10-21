@@ -1,18 +1,27 @@
 import { INPUT_SELECTOR, fieldOf, isSupportedField, type CursorField } from './smoothCursorFields.ts'
 import { measurePosition } from './smoothCursorGeometry.ts'
 
+/*---------------------------------------------------------------------------------------------
+ * Cursor transition and smooth-blink CSS adapted from Microsoft VS Code.
+ * Copyright (c) Microsoft Corporation. All rights reserved.
+ * Licensed under the MIT License. See LICENSE.vscode.txt for the full notice.
+ * Upstream: 552fd8b5632f28c0fe244251c61ab603b76ca644
+ *--------------------------------------------------------------------------------------------*/
+
 /*
  * The caret is a fixed overlay drawn at the measured text position.
+ * Movement follows VS Code's viewCursors.css approach: a native 80ms CSS
+ * transition (default `ease`), rather than a fixed fraction per JS frame.
+ * The browser retargets an interrupted transition from its actual painted
+ * position; typing never builds up a queue of stale destinations, and the
+ * duration does not depend on display refresh rate.
  *
- * Its motion model comes from obsidian-smooth-cursor (MIT) instead of a
- * fixed-duration easing tween: every animation frame does
- *
- *     current += (target - current) * factor,   factor = 16 / duration
- *
- * so the first frame already covers ~27% of the distance for normal movement
- * (~53% while typing) and the remainder decays geometrically. That reads as
- * "no lag" - there is no easing tail to sit through - while still being smooth.
- * Idle state uses a breathing opacity pulse instead of a blink.
+ * Reference: microsoft/vscode, src/vs/editor/browser/viewParts/viewCursors/
+ * viewCursors.css (MIT, Copyright (c) Microsoft Corporation).
+ * Reuse upstream's `transition: all 80ms` and pause/resume convention (`none`
+ * versus clearing the inline override), including ordinary cross-line moves.
+ * Only overlay lifecycle, container scrolling/layout and native IME need DSH
+ * adaptation; there is no additional typing-speed or line-distance policy.
  */
 
 const STYLE_ID = 'dsh-input-smooth'
@@ -21,17 +30,12 @@ let anchorSequence = 0
 const RUNTIME_KEY = '__dshSmoothInputCursorRuntime__'
 const FOLLOW_QUIET_MS = 500
 
-/** Exponential follow: normal movement 60ms, typing 30ms (reference defaults). */
-const NORMAL_DURATION_MS = 60
-const TYPING_DURATION_MS = 30
-const TYPING_WINDOW_MS = 250
-const STOP_DISTANCE_PX = 0.5
-const STOP_DIMENSION_PX = 0.1
+/** VS Code's short, finite smooth-caret transition; browser owns interpolation. */
+const CARET_TRANSITION_MS = 80
 
-/** Breathing pulse while idle, paused while the caret moves. */
-const CURSOR_OPACITY = 0.8
-const BREATH_MIN_OPACITY = 0.3
-const BREATH_DELAY_MS = 260
+/** Keep cursor movement separate from upstream's smooth blinking. */
+const CURSOR_OPACITY = 1
+const BLINK_DELAY_MS = 500
 
 interface SmoothCursorRuntime {
   dispose: () => void
@@ -55,14 +59,14 @@ const CSS = [
   `${INPUT_SELECTOR.split(',').map(selector => `${selector}[data-dsh-smooth-composing]`).join(',')}{caret-color:auto!important}`,
   '[data-composer-card] textarea::placeholder,[data-question-key] input[type=text]::placeholder{transition:opacity .2s ease}',
   '[data-composer-card] textarea:focus::placeholder,[data-question-key] input[type=text]:focus::placeholder{opacity:.4}',
-  // 3) The synthetic caret. The breathing animation owns opacity while idle; the
-  //    `dsh-moving` class pins it back to full strength during movement.
-  `.${CURSOR_CLASS}{position:fixed;pointer-events:none;z-index:2147483647;width:2px;height:1.2em;background:var(--dsw-alias-brand-primary,#4f6ef7);border-radius:1px;opacity:${CURSOR_OPACITY};will-change:left,top}`,
-  `.${CURSOR_CLASS}.dsh-hidden{opacity:0!important}`,
+  // 3) Upstream smooth movement and blinking, with plugin-scoped names. Native
+  //    visibility/IME handoff must hide immediately, not fade a second caret.
+  `.${CURSOR_CLASS}{position:fixed;pointer-events:none;z-index:2147483647;width:2px;height:1.2em;background:var(--dsw-alias-brand-primary,#4f6ef7);border-radius:1px;opacity:${CURSOR_OPACITY};transition:all ${CARET_TRANSITION_MS}ms}`,
+  `.${CURSOR_CLASS}.dsh-hidden{opacity:0!important;transition:none!important}`,
   `.${CURSOR_CLASS}.dsh-moving{animation:none;opacity:${CURSOR_OPACITY}}`,
-  `.${CURSOR_CLASS}.dsh-breathing{animation:dsh-cursor-breathe 1.6s ease-in-out infinite}`,
-  `@keyframes dsh-cursor-breathe{0%,100%{opacity:${CURSOR_OPACITY}}50%{opacity:${BREATH_MIN_OPACITY}}}`,
-  '@media (prefers-reduced-motion:reduce){.dsh-gcursor{animation:none!important}}',
+  `.${CURSOR_CLASS}.dsh-smooth-blink{animation:dsh-cursor-smooth .5s ease-in-out 0s 20 alternate}`,
+  '@keyframes dsh-cursor-smooth{0%,20%{opacity:1}60%,100%{opacity:0}}',
+  '@media (prefers-reduced-motion:reduce){.dsh-gcursor{animation:none!important;transition:none!important}}',
 ].join('\n')
 
 export function installSmoothInputCursor(): () => void {
@@ -117,14 +121,12 @@ export function installSmoothInputCursor(): () => void {
   let measuredBox: DOMRect | undefined
   /** Last measured caret position, in viewport coordinates. */
   let target: CaretGeometry | undefined
-  /** Where the overlay is currently painted (style coordinates: local to the
-   *  carrier when native anchors are available, absolute otherwise). */
-  let rendered: CaretGeometry | undefined
-  /** The painted position an exponential follow is converging to. */
+  /** Latest CSS destination (not the browser's interpolated painted position).
+   * Local to the carrier with native anchors, viewport coordinates otherwise. */
   let renderedTarget: CaretGeometry | undefined
-  let animating = false
-  let lastTypingAt = 0
-  let breathTimer: ReturnType<typeof setTimeout> | undefined
+  let measuredScrollLeft = 0
+  let measuredScrollTop = 0
+  let blinkTimer: ReturnType<typeof setTimeout> | undefined
   let snapshot: unknown[] = []
   let revision = 0
   let fieldResizeObserver: ResizeObserver | undefined
@@ -152,8 +154,11 @@ export function installSmoothInputCursor(): () => void {
     return cursor
   }
 
-  const writeCursor = (geometry: CaretGeometry): void => {
+  const writeCursor = (geometry: CaretGeometry, animate = false): void => {
     if (!cursor) return
+    // Unlike a JS chase loop, CSS interrupted transitions start at the currently
+    // painted position, including when another input arrives before 80ms elapses.
+    cursor.style.transitionProperty = animate ? '' : 'none'
     cursor.style.left = `${geometry.x}px`
     cursor.style.top = `${geometry.y}px`
     cursor.style.width = `${geometry.width}px`
@@ -165,30 +170,30 @@ export function installSmoothInputCursor(): () => void {
     ? { x: position.x - box.left, y: position.y - box.top, width: position.width, height: position.height }
     : { x: position.x, y: position.y, width: position.width, height: position.height }
 
-  const stopBreathing = (): void => {
-    if (breathTimer !== undefined) clearTimeout(breathTimer)
-    breathTimer = undefined
-    cursor?.classList.remove('dsh-breathing')
+  const stopBlinking = (): void => {
+    if (blinkTimer !== undefined) clearTimeout(blinkTimer)
+    blinkTimer = undefined
+    cursor?.classList.remove('dsh-smooth-blink')
   }
 
-  /** Restart the idle breathing pulse once the caret has been still for a bit. */
-  const queueBreathing = (): void => {
+  /** Restore the upstream smooth blink after typing/navigation has stopped. */
+  const queueBlinking = (): void => {
     if (reducedMotion) return
-    stopBreathing()
+    stopBlinking()
     cursor?.classList.add('dsh-moving')
-    breathTimer = setTimeout(() => {
-      breathTimer = undefined
-      if (animating || !cursor || cursor.classList.contains('dsh-hidden')) return
+    blinkTimer = setTimeout(() => {
+      blinkTimer = undefined
+      if (!cursor || cursor.classList.contains('dsh-hidden')) return
       cursor.classList.remove('dsh-moving')
-      cursor.classList.add('dsh-breathing')
-    }, BREATH_DELAY_MS)
+      cursor.classList.add('dsh-smooth-blink')
+    }, BLINK_DELAY_MS)
   }
 
   const markMoving = (): void => {
     if (!cursor) return
-    cursor.classList.remove('dsh-breathing')
+    cursor.classList.remove('dsh-smooth-blink')
     cursor.classList.add('dsh-moving')
-    queueBreathing()
+    queueBlinking()
   }
 
   // No CE text traversal: node identity matters even at equal offsets. Pending
@@ -212,46 +217,20 @@ export function installSmoothInputCursor(): () => void {
     frame = 0
     following = false
     lastMotionAt = undefined
-    animating = false
+    if (cursor) cursor.style.transitionProperty = 'none'
     fieldResizeObserver?.disconnect()
     mutations?.disconnect()
     releaseAnchor()
-    stopBreathing()
+    stopBlinking()
     cursor?.classList.remove('dsh-moving', 'dsh-jump')
     cursor?.classList.add('dsh-hidden')
-  }
-
-  /** One exponential step towards the target. Returns true while still moving. */
-  const stepFollow = (): boolean => {
-    if (!animating || !rendered || !renderedTarget) return false
-    const typing = performance.now() - lastTypingAt < TYPING_WINDOW_MS
-    const duration = typing ? TYPING_DURATION_MS : NORMAL_DURATION_MS
-    const factor = Math.min(1, 16 / Math.max(duration, 16))
-    rendered.x += (renderedTarget.x - rendered.x) * factor
-    rendered.y += (renderedTarget.y - rendered.y) * factor
-    rendered.width += (renderedTarget.width - rendered.width) * factor
-    rendered.height += (renderedTarget.height - rendered.height) * factor
-    const dx = renderedTarget.x - rendered.x
-    const dy = renderedTarget.y - rendered.y
-    const dw = renderedTarget.width - rendered.width
-    const dh = renderedTarget.height - rendered.height
-    writeCursor(rendered)
-    if (dx * dx + dy * dy < STOP_DISTANCE_PX * STOP_DISTANCE_PX
-      && dw * dw + dh * dh < STOP_DIMENSION_PX * STOP_DIMENSION_PX) {
-      rendered = { ...renderedTarget }
-      writeCursor(rendered)
-      animating = false
-      queueBreathing()
-      return false
-    }
-    return true
   }
 
   const updateCursor = (field: CursorField, box: DOMRect): void => {
     const caret = getCursor()
     const position = measurePosition(field, box)
     if (!position || ![position.x, position.y, position.height, position.width].every(Number.isFinite)) {
-      animating = false
+      caret.style.transitionProperty = 'none'
       caret.classList.add('dsh-hidden')
       return
     }
@@ -263,39 +242,37 @@ export function installSmoothInputCursor(): () => void {
     }
     const carryX = measuredBox ? box.left - measuredBox.left : 0
     const carryY = measuredBox ? box.top - measuredBox.top : 0
+    const scrolled = measuredBox !== undefined
+      && (field.scrollLeft !== measuredScrollLeft || field.scrollTop !== measuredScrollTop)
+    const resized = measuredBox !== undefined
+      && (box.width !== measuredBox.width || box.height !== measuredBox.height)
+    measuredScrollLeft = field.scrollLeft
+    measuredScrollTop = field.scrollTop
     const same = target && Math.abs(target.x + carryX - positionGeometry.x) < 0.05
       && Math.abs(target.y + carryY - positionGeometry.y) < 0.05
       && target.width === positionGeometry.width && target.height === positionGeometry.height
-    if (same && !snap && !caret.classList.contains('dsh-hidden')) {
-      // The field moved but the caret did not move inside it: adopt the new
-      // absolute position without animating (the offsets are unchanged).
+    if (same && !snap && !scrolled && !resized && !caret.classList.contains('dsh-hidden')) {
+      // Do not rewrite an unchanged destination: that would cancel an in-flight
+      // browser transition while unrelated key/selection events arrive.
       if (carryX || carryY) {
         target = positionGeometry
         renderedTarget = toStyleSpace(positionGeometry, box)
-        rendered = { ...renderedTarget }
-        writeCursor(rendered)
+        if (!anchorSupported) writeCursor(renderedTarget)
       }
       measuredBox = box
       return
     }
+    const animate = renderedTarget !== undefined && !snap && !scrolled && !resized
+      && !reducedMotion && !caret.classList.contains('dsh-hidden')
+      && (anchorSupported || !(carryX || carryY))
     target = positionGeometry
     renderedTarget = toStyleSpace(positionGeometry, box)
     measuredBox = box
-    const wasHidden = caret.classList.contains('dsh-hidden')
     caret.classList.remove('dsh-hidden')
     markMoving()
-    if (!rendered || snap || wasHidden || reducedMotion) {
-      // First appearance (or an explicit jump): place it, never fly in from the
-      // previous field or the viewport origin.
-      rendered = { ...renderedTarget }
-      writeCursor(rendered)
-      animating = false
-      snap = false
-      queueBreathing()
-      return
-    }
+    // The target is set once. CSS, not per-frame JS writes, owns interpolation.
+    writeCursor(renderedTarget, animate)
     snap = false
-    animating = true
   }
 
   const runFrame = (time: number): void => {
@@ -324,6 +301,9 @@ export function installSmoothInputCursor(): () => void {
     if (!anchorSupported && target && measuredBox && cursor) {
       const x = box.left - measuredBox.left
       const y = box.top - measuredBox.top
+      // Upstream's `all` also includes transform. This transform carries the
+      // container, not the text caret, so it must never acquire an 80ms lag.
+      if (x || y) cursor.style.transitionProperty = 'none'
       cursor.style.transform = x || y ? `translate3d(${Number(x.toFixed(10))}px, ${Number(y.toFixed(10))}px, 0)` : ''
       cursor.classList.toggle('dsh-tracking', !!(x || y))
     }
@@ -332,13 +312,9 @@ export function installSmoothInputCursor(): () => void {
       // Class is diagnostic only; no CSS transition depends on it.
       cursor.dataset.clearJump = 'true'
     }
-    const stillAnimating = stepFollow()
     const quiet = lastMotionAt !== undefined && time - lastMotionAt < FOLLOW_QUIET_MS
-    if (stillAnimating || (following && quiet)) frame = requestAnimationFrame(runFrame)
-    else {
-      following = false
-      if (!stillAnimating) queueBreathing()
-    }
+    if (following && quiet) frame = requestAnimationFrame(runFrame)
+    else following = false
   }
 
   const queueUpdate = (): void => {
@@ -358,7 +334,7 @@ export function installSmoothInputCursor(): () => void {
       activeField = field
       lastBox = measuredBox = undefined
       target = undefined
-      rendered = renderedTarget = undefined
+      renderedTarget = undefined
       snapshot = []
       snap = true
       getCursor().classList.add('dsh-jump')
@@ -385,7 +361,6 @@ export function installSmoothInputCursor(): () => void {
   const onFieldEvent = (event: Event): void => {
     const field = fieldOf(event.target)
     if (!field) return
-    if (event.type === 'input') lastTypingAt = performance.now()
     if (event.type === 'click') delete getCursor().dataset.clearJump
     activateField(field)
   }
@@ -393,7 +368,15 @@ export function installSmoothInputCursor(): () => void {
   const onScroll = (event: Event): void => {
     const source = event.target
     if (activeField && (source === document || source === window
-      || (source instanceof Element && (source.contains(activeField) || activeField.contains(source))))) queueUpdate()
+      || (source instanceof Element && (source.contains(activeField) || activeField.contains(source))))) {
+      snap = true
+      queueUpdate()
+    }
+  }
+  const onLayoutChange = (): void => {
+    if (!activeField) return
+    snap = true
+    scheduleUpdate()
   }
   const onCompositionStart = (event: Event): void => {
     const field = fieldOf(event.target)
@@ -414,20 +397,19 @@ export function installSmoothInputCursor(): () => void {
     if (activeField) activateField(activeField)
   }
   const onLayoutTransitionEnd = (event: Event): void => {
-    if (activeField && event.target instanceof Element && event.target.contains(activeField)) scheduleUpdate()
+    if (activeField && event.target instanceof Element && event.target.contains(activeField)) onLayoutChange()
   }
   const onMotionChange = (event: MediaQueryListEvent): void => {
     reducedMotion = event.matches
     if (!reducedMotion) return
-    animating = false
-    if (renderedTarget) {
-      rendered = { ...renderedTarget }
-      writeCursor(rendered)
-    }
-    stopBreathing()
+    if (renderedTarget) writeCursor(renderedTarget)
+    stopBlinking()
     cursor?.classList.add('dsh-moving')
   }
   motionQuery?.addEventListener?.('change', onMotionChange)
+  // ResizeObserver also notifies on observe(), even without a size change.
+  // Remeasure, but let the actual box comparison decide whether to snap so an
+  // initial/duplicate notification cannot cancel an ordinary typing transition.
   if (typeof ResizeObserver !== 'undefined') fieldResizeObserver = new ResizeObserver(onAnyChange)
   document.addEventListener('focus', onFocus, true)
   document.addEventListener('blur', onBlur, true)
@@ -438,7 +420,7 @@ export function installSmoothInputCursor(): () => void {
   document.addEventListener('scroll', onScroll, true)
   document.addEventListener('transitionend', onLayoutTransitionEnd, true)
   document.addEventListener('transitioncancel', onLayoutTransitionEnd, true)
-  window.addEventListener('resize', onAnyChange)
+  window.addEventListener('resize', onLayoutChange)
   const driftTimer = setInterval(() => {
     if (activeField && (!activeField.isConnected || document.activeElement !== activeField || !isSupportedField(activeField))) {
       activeField = undefined
@@ -465,13 +447,13 @@ export function installSmoothInputCursor(): () => void {
       document.removeEventListener('scroll', onScroll, true)
       document.removeEventListener('transitionend', onLayoutTransitionEnd, true)
       document.removeEventListener('transitioncancel', onLayoutTransitionEnd, true)
-      window.removeEventListener('resize', onAnyChange)
+      window.removeEventListener('resize', onLayoutChange)
       motionQuery?.removeEventListener?.('change', onMotionChange)
       composingField?.removeAttribute('data-dsh-smooth-composing')
       activeField = composingField = undefined
       stop()
       clearInterval(driftTimer)
-      stopBreathing()
+      stopBlinking()
       cursor?.remove()
       carrier?.remove()
       style.remove()

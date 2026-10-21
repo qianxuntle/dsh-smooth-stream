@@ -2,6 +2,67 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { measurePosition } from '../src/client/smoothCursorGeometry.ts'
 import { glyphSampleFor } from '../src/client/smoothCursorMetrics.ts'
 
+const fieldBox = { left: 100, top: 200, right: 500, bottom: 300, width: 400, height: 100 } as DOMRect
+
+it.each(['input', 'textarea'] as const)('measures the active selection end and left border for %s without changing selection', tag => {
+  const field = document.createElement(tag)
+  field.value = 'abcdef'
+  field.style.cssText = 'font-size:16px;line-height:24px;padding-left:7px;border-left:3px solid black'
+  document.body.append(field)
+  Object.defineProperty(field, 'clientWidth', { value: 400 })
+  Object.defineProperty(field, 'clientHeight', { value: 100 })
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.tagName === 'SPAN') {
+      const offset = (this.parentElement?.textContent?.length ?? 1) - 1
+      return { ...fieldBox, left: offset * 10, top: 0, height: 20 } as DOMRect
+    }
+    return { ...fieldBox, left: 0, top: 0 } as DOMRect
+  })
+  for (const [direction, offset] of [['forward', 5], ['backward', 1], ['none', 5]] as const) {
+    field.setSelectionRange(1, 5, direction)
+    expect(measurePosition(field, fieldBox)?.x).toBe(100 + 3 + 7 + offset * 10)
+    expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([1, 5, direction])
+  }
+  field.setSelectionRange(3, 3)
+  expect(measurePosition(field, fieldBox)?.x).toBe(140)
+  expect([field.selectionStart, field.selectionEnd]).toEqual([3, 3])
+})
+
+it.each([false, true])('measures contenteditable focus without changing a noncollapsed selection (backward=%s)', backward => {
+  const field = document.createElement('div')
+  field.setAttribute('data-composer-input', '')
+  field.setAttribute('contenteditable', 'true')
+  field.style.cssText = 'font-size:16px;line-height:24px'
+  field.innerHTML = '<span>abc</span><span>def</span>'
+  document.body.append(field)
+  const first = field.firstChild!.firstChild!
+  const last = field.lastChild!.firstChild!
+  const selection = window.getSelection()!
+  selection.setBaseAndExtent(backward ? last : first, 2, backward ? first : last, 1)
+  const originalRange = selection.getRangeAt(0)
+  const snapshot = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
+    originalRange.startContainer, originalRange.startOffset, originalRange.endContainer, originalRange.endOffset,
+    selection.toString()]
+  const measured: Range[] = []
+  const probe = originalRange.cloneRange()
+  vi.spyOn(originalRange, 'cloneRange').mockReturnValue(probe)
+  Object.defineProperty(probe, 'getClientRects', { value: () => {
+    measured.push(probe)
+    return [{ left: probe.startContainer === first ? 120 : 180, top: 240, width: 0, height: 20 }]
+  } })
+  expect(measurePosition(field, fieldBox)?.x).toBe(backward ? 120 : 180)
+  expect(measured[0]).not.toBe(originalRange)
+  expect(measured[0]?.collapsed).toBe(true)
+  expect(measured[0]?.startContainer).toBe(selection.focusNode)
+  expect(measured[0]?.startOffset).toBe(selection.focusOffset)
+  expect(selection.isCollapsed).toBe(false)
+  expect(selection.getRangeAt(0)).toBe(originalRange)
+  expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset,
+    originalRange.startContainer, originalRange.startOffset, originalRange.endContainer, originalRange.endOffset,
+    selection.toString()]).toEqual(snapshot)
+})
+
 afterEach(()=>{vi.restoreAllMocks();document.body.replaceChildren();window.getSelection()?.removeAllRanges()})
 
 it('reuses a pre-read contenteditable box instead of reading the field a second time',()=>{

@@ -124,9 +124,15 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
 
   if (isContentEditable) {
     const selection = window.getSelection()
-    if (!selection?.isCollapsed || selection.rangeCount === 0) return null
-    const range = selection.getRangeAt(0)
-    if (!el.contains(range.startContainer)) return null
+    if (!selection || selection.rangeCount === 0 || !selection.focusNode
+      || !el.contains(selection.focusNode)) return null
+    const range = selection.isCollapsed
+      ? selection.getRangeAt(0) : selection.getRangeAt(0).cloneRange()
+    if (!selection.isCollapsed) {
+      // Measure the active end without collapsing or otherwise changing Selection.
+      range.setStart(selection.focusNode, selection.focusOffset)
+      range.collapse(true)
+    }
     const rangeRect = contentEditableCaretRect(el, range, computed.direction, lineHeight)
     const hasRangeRect = rangeRect !== null && usableRect(rangeRect)
     const cursorHeight = Math.max(2, fontSize * 1.05)
@@ -167,11 +173,13 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
 
   if (!(el instanceof HTMLTextAreaElement) && !(el instanceof HTMLInputElement)) return null
   const contentWidth = el.clientWidth - paddingLeft - paddingRight
-  const selection = el.selectionStart ?? el.value.length
+  const selection = (el.selectionDirection === 'backward'
+    ? el.selectionStart : el.selectionEnd) ?? el.value.length
   const isTextarea = el instanceof HTMLTextAreaElement
   const isPassword = el instanceof HTMLInputElement && el.type === 'password'
   // getBoundingClientRect is the border box: content starts after border + padding.
   const borderTop = Number.parseFloat(computed.borderTopWidth) || 0
+  const borderLeft = Number.parseFloat(computed.borderLeftWidth) || 0
 
   // The mirror holds value.substring(0, selection) plus a zero-width marker, so
   // the selection has to be read first and then decide whether to carry
@@ -239,7 +247,7 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
     const lineBoxTop = rect.top + borderTop + paddingTop + (contentHeight - lineHeight) / 2
     cursorTop = lineBoxTop + (markerRect.top - mirrorRect.top) + glyphOffsetTop
   }
-  const x = rect.left + paddingLeft + markerRect.left - mirrorRect.left - el.scrollLeft
+  const x = rect.left + borderLeft + paddingLeft + markerRect.left - mirrorRect.left - el.scrollLeft
   mirror.remove()
 
   // Scrolled-out rows and off-viewport positions hide the caret.
