@@ -72,18 +72,23 @@ function visualFrames(): Frame[] {
 
 function paintedFrames(ghost: HTMLElement, frames: Frame[]): Frame[] {
   const pixels = (value: number): string => `${Math.round(value * 100) / 100}px`
+  // The capsule is one fixed box trimmed by `clip-path` (the demo's technique),
+  // so a frame's visible box is the box, moved by its transform, minus the clip.
+  const boxWidth = Number.parseFloat(ghost.style.width)
+  const boxHeight = Number.parseFloat(ghost.style.height)
   return frames.map(frame => {
-    const match = frame.transform?.match(/translate3d\(([-.\d]+)px, ([-.\d]+)px, 0\) scale\(([-.\d]+), ([-.\d]+)\)/)
-    if (match === undefined || match === null) return frame
-    const scaleX = Number(match[3])
-    const scaleY = Number(match[4])
+    const move = frame.transform?.match(/translate3d\(([-.\d]+)px, ([-.\d]+)px, 0\)/)
+    const clip = frame.clipPath?.match(/inset\(0px 0px ([-.\d]+)px ([-.\d]+)px round ([-.\d]+)px\)/)
+    if (move === undefined || move === null || clip === undefined || clip === null) return frame
+    const clipBottom = Number(clip[1])
+    const clipLeft = Number(clip[2])
     return {
       ...frame,
-      left: pixels(Number.parseFloat(ghost.style.left) + Number(match[1])),
-      top: pixels(Number.parseFloat(ghost.style.top) + Number(match[2])),
-      width: pixels(Number.parseFloat(ghost.style.width) * scaleX),
-      height: pixels(Number.parseFloat(ghost.style.height) * scaleY),
-      borderRadius: pixels(Number.parseFloat(frame.borderRadius!) * scaleX),
+      left: pixels(Number.parseFloat(ghost.style.left) + Number(move[1]) + clipLeft),
+      top: pixels(Number.parseFloat(ghost.style.top) + Number(move[2])),
+      width: pixels(boxWidth - clipLeft),
+      height: pixels(boxHeight - clipBottom),
+      borderRadius: pixels(Number(clip[3])),
     }
   })
 }
@@ -164,7 +169,7 @@ describe('native sent-bubble flight', () => {
     const ghost = visual()
     const label = ghost.querySelector<HTMLElement>('[data-smooth-funnel-label]')!
     const text = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')!
-    expect(calls.map(call => call.element)).toEqual([ghost, bubble, label])
+    expect(calls.map(call => call.element)).toEqual([ghost, bubble, text])
     expect(label.parentElement).toBe(ghost)
     expect(text.textContent).toBe('你好')
     expect(ghost.style.padding).toBe('0px')
@@ -172,7 +177,7 @@ describe('native sent-bubble flight', () => {
     expect(ghost.style.color).toBe(getComputedStyle(bubble).color)
     const frames = visualFrames()
     expect(frames).toHaveLength(65)
-    expect(frames[0]).toMatchObject({ left: '353.28px', top: '200px', width: '382.72px', height: '60px' })
+    expect(frames[0]).toMatchObject({ left: '0px', top: '200px', width: '736px', height: '60px' })
     expect(frames.at(-1)).toMatchObject({ left: '640px', top: '20px', width: '60px', height: '36px' })
     expect(frames.at(-1)?.borderRadius).toBe('18px')
     expect(frames.every(frame => frame.easing === undefined)).toBe(true)
@@ -183,7 +188,7 @@ describe('native sent-bubble flight', () => {
     expect(beforeReveal).toHaveLength(56)
     expect(beforeReveal.every(frame => frame.opacity === 1)).toBe(true)
     expect(frames.at(-1)?.opacity).toBe(0)
-    expect(frames.every(frame => frame.clipPath === undefined && frame.transform !== undefined)).toBe(true)
+    expect(frames.every(frame => frame.clipPath !== undefined && frame.transform !== undefined)).toBe(true)
     expect(calls[0]?.options).toMatchObject({ duration: 520, easing: 'linear' })
     expect(calls[1]?.frames).toMatchObject([{ opacity: 0, offset: 0 },
       { opacity: 0, offset: 0.86 }, { opacity: 1, offset: 1 }])
@@ -197,7 +202,7 @@ describe('native sent-bubble flight', () => {
       () => box(520, 100, 310, 36)
     await rig.add('echo')
     const frames = visualFrames()
-    expect(frames[0]).toMatchObject({ left: '279.6px', top: '210px', width: '270.4px', height: '36px' })
+    expect(frames[0]).toMatchObject({ left: '30px', top: '210px', width: '520px', height: '36px' })
     expect(frames.at(-1)).toMatchObject({ left: '640px', top: '20px', width: '60px', height: '36px' })
   })
 
@@ -212,9 +217,9 @@ describe('native sent-bubble flight', () => {
     // The inward arc lingers near the composer vertically before rising.
     expect(Number.parseFloat(half.top!)).toBeGreaterThan((200 + 20) / 2)
     const widths = frames.map(frame => Number.parseFloat(frame.width!))
-    expect(widths[0]).toBe(382.72)
+    expect(widths[0]).toBe(736)
     expect(widths.at(-1)).toBe(60)
-    expect(widths[32]).not.toBeCloseTo((382.72 + 60) / 2, 0)
+    expect(widths[32]).not.toBeCloseTo((736 + 60) / 2, 0)
   })
 
   it('keeps every painted corner circular while the capsule gets shorter', async () => {
@@ -255,11 +260,12 @@ describe('native sent-bubble flight', () => {
     const echo = await rig.add('echo', message, false, 200, 200)
     const text = visual().querySelector<HTMLElement>('[data-smooth-funnel-text]')!
     expect(text.textContent).toBe(message)
-    expect(text.style.width).toBe('382.72px')
+    expect(text.style.width).toBe('736px')
     expect(text.style.transform).toBe('')
     expect(text.style.whiteSpace).toBe(getComputedStyle(echo.querySelector('.host_bubble')!).whiteSpace)
-    const textAnimation = calls.find(call => call.element === text)!
-    expect(textAnimation.frames[0]?.width).toBe('382.72px')
+    const textAnimation = calls.filter(call => call.element === text)
+      .find(call => call.frames[0]?.width !== undefined)!
+    expect(textAnimation.frames[0]?.width).toBe('736px')
     expect(textAnimation.frames.at(-1)?.width).toBe('200px')
     nextFrame?.(performance.now())
     nextFrame?.(performance.now() + 8)
@@ -292,47 +298,51 @@ describe('native sent-bubble flight', () => {
     const rig = scene()
     await rig.add('echo', '性能测试：请只回复完成', false, 200, 18)
     const ghost = visual()
-    const label = ghost.querySelector<HTMLElement>('[data-smooth-funnel-label]')!
+    const text = ghost.querySelector<HTMLElement>('[data-smooth-funnel-text]')!
     const boxFrames = calls.find(call => call.element === ghost)?.frames ?? []
-    const textFrames = calls.find(call => call.element === label)?.frames ?? []
+    const textFrames = calls.find(call => call.element === text)?.frames ?? []
     expect(boxFrames[0]?.transform).toContain('translate3d(')
-    expect(boxFrames[0]?.transform).toContain('translate3d(-146.72px, 180px, 0)')
+    expect(boxFrames[0]?.transform).toContain('translate3d(36px, 180px, 0)')
     expect(boxFrames[0]?.left).toBeUndefined()
     expect(boxFrames[0]?.width).toBeUndefined()
-    expect(textFrames[0]?.transform).toContain('scale(')
-    expect(label.style.transformOrigin).toBe('top left')
-    expect(ghost.style.willChange).toBe('transform, opacity')
+    // The text is pinned to the clipped left edge, never scaled.
+    expect(textFrames[0]?.transform).toBe('translate3d(0px, 0, 0)')
+    expect(ghost.style.willChange).toBe('transform, clip-path, opacity')
     expect(measure).not.toHaveBeenCalled()
   })
 
-  it('keeps subpixel dimensions, circular corners and native text scale for long bubbles', async () => {
+  it('clips one fixed box instead of scaling the bubble paint, keeping corners circular', async () => {
     const rig = scene()
     document.querySelector<HTMLElement>('[data-composer-card]')!.style.borderTopLeftRadius = '28px'
     await rig.add('echo', '多行消息'.repeat(50), false, 477.36, 570)
     const ghost = visual()
-    const label = ghost.querySelector('[data-smooth-funnel-label]')!
     const boxFrames = calls.find(call => call.element === ghost)!.frames
-    const textFrames = calls.find(call => call.element === label)!.frames
+    const painted = paintedFrames(ghost, boxFrames)
     for (const [index, frame] of boxFrames.entries()) {
-      const scales = frame.transform!.match(/scale\(([-.\d]+), ([-.\d]+)\)/)!
-      const textScales = textFrames[index]!.transform!.match(/scale\(([-.\d]+), ([-.\d]+)\)/)!
-      const horizontalScale = Number(scales[1])
-      const verticalScale = Number(scales[2])
-      const [horizontalRadius, verticalRadius] = frame.borderRadius!.split(' / ').map(Number.parseFloat)
-      expect(horizontalRadius! * horizontalScale).toBeLessThanOrEqual(24.001)
-      expect(verticalRadius! * verticalScale).toBeLessThanOrEqual(24.001)
-      expect(horizontalRadius! * horizontalScale).toBeCloseTo(verticalRadius! * verticalScale, 3)
-      expect(horizontalScale * Number(textScales[1])).toBeCloseTo(1, 5)
-      expect(verticalScale * Number(textScales[2])).toBeCloseTo(1, 5)
-      expect(frame.width).toBeUndefined()
-      expect(frame.height).toBeUndefined()
-      expect(frame.left).toBeUndefined()
-      expect(frame.top).toBeUndefined()
+      // The demo's technique: a fixed box moved and trimmed, never scaled.
+      expect(frame.transform).toMatch(/^translate3d\(/)
+      expect(frame.transform).not.toContain('scale(')
+      const clip = frame.clipPath!.match(/inset\(0px 0px ([-.\d]+)px ([-.\d]+)px round ([-.\d]+)px\)/)!
+      expect(clip).not.toBeNull()
+      // Visible width/height only ever shrink towards the bubble and never exceed
+      // the box the capsule was born with.
+      const visible = painted[index]!
+      expect(Number.parseFloat(visible.width!)).toBeLessThanOrEqual(736.01)
+      expect(Number.parseFloat(visible.height!)).toBeGreaterThan(0)
+      // The corners stay circular: one radius, clamped by the visible height.
+      const radius = Number.parseFloat(visible.borderRadius!)
+      expect(radius).toBeLessThanOrEqual(Number.parseFloat(visible.width!) / 2 + 0.01)
+      expect(radius).toBeLessThanOrEqual(Number.parseFloat(visible.height!) / 2 + 0.01)
     }
-    const firstScale = Number(boxFrames[0]!.transform!.match(/scale\(([-.\d]+)/)![1])
-    // The bubble is wider than the restored start rule allows, so the capsule
-    // starts at the bubble's own width and never scales it up.
-    expect(firstScale * 477.36).toBeCloseTo(477.36, 3)
+    const text = ghost.querySelector<HTMLElement>('[data-smooth-funnel-text]')!
+    const textFrames = calls.filter(call => call.element === text)[0]!.frames
+    const boxWidth = Number.parseFloat(ghost.style.width)
+    // The text is pinned to the visible left edge: its shift equals the clipped
+    // width on every frame, so it never jumps and is never scaled.
+    for (const [index, frame] of textFrames.entries()) {
+      const shift = Number(frame.transform!.match(/translate3d\(([-.\d]+)px/)![1] ?? '0')
+      expect(shift).toBeCloseTo(boxWidth - Number.parseFloat(painted[index]!.width!), 1)
+    }
   })
 
   it('does not start a queued native animation after the component is disabled', async () => {
@@ -357,7 +367,7 @@ describe('native sent-bubble flight', () => {
     await rig.add('user', '动画录制测试', false, 200, 18)
     expect(visual()).toBe(ghost)
     const retargetFrames = calls.filter(call => call.element === ghost).at(-1)?.frames ?? []
-    expect(retargetFrames[0]?.transform).toContain('translate3d(-146.72px, 180px, 0)')
+    expect(retargetFrames[0]?.transform).toContain('translate3d(36px, 180px, 0)')
   })
 
   it('retargets the same capsule from the native playback clock without restarting', async () => {
@@ -365,7 +375,7 @@ describe('native sent-bubble flight', () => {
     const echo = await rig.add('echo', '重新定位的消息')
     const ghost = visual()
     const readGhost = vi.spyOn(ghost, 'getBoundingClientRect')
-    const sampled = createSendFlight(box(382.72, 423.28, 300, 60), box(60, 710, 120, 36), 382.72)(0.5)
+    const sampled = createSendFlight(box(736, 70, 300, 60), box(60, 710, 120, 36), 736)(0.5)
     calls[0]!.animation.currentTime = 260
     echo.remove()
     await rig.add('user', '重新定位的消息')
@@ -396,19 +406,19 @@ describe('native sent-bubble flight', () => {
     expect(rig.flow.parentElement!.style.zIndex).toBe('')
     expect(visual().querySelector('[data-smooth-funnel-label]')).not.toBeNull()
     expect(rig.flow.style.position).toBe('')
-    expect(visualFrames()[0]).toMatchObject({ left: '353.28px', top: '110px', width: '382.72px' })
+    expect(visualFrames()[0]).toMatchObject({ left: '0px', top: '110px', width: '736px' })
     visual().getBoundingClientRect = () => box(500, 200, 180, 55)
     echo.remove()
     await rig.add('user', '新的消息')
     expect(document.querySelectorAll('[data-smooth-funnel-visual]')).toHaveLength(1)
   })
 
-  it('starts from the panel right edge with the restored half-width capsule', async () => {
+  it('preserves composer gutters and negative offsets instead of clamping the departure box', async () => {
     const rig = scene()
     document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect =
       () => box(736, 54, 80, 98)
     await rig.add('echo')
-    expect(visualFrames()[0]).toMatchObject({ left: '337.28px', top: '-20px', width: '382.72px', height: '98px' })
+    expect(visualFrames()[0]).toMatchObject({ left: '-16px', top: '-20px', width: '736px', height: '98px' })
   })
 
   it('anchors the overlay in scroll content coordinates including borders and horizontal scrolling', async () => {
@@ -458,7 +468,7 @@ describe('native sent-bubble flight', () => {
       () => box(736, 70, 700, 98)
     await rig.add('echo', '很长的消息'.repeat(60), false, 477.36, 570)
     const widths = visualFrames().map(frame => Number.parseFloat(frame.width!))
-    expect(widths[0]).toBeCloseTo(477.36, 6)
+    expect(widths[0]).toBeCloseTo(736, 6)
     expect(widths.at(-1)).toBeCloseTo(477.36, 6)
     // The bubble is already painted at 477.36 while the capsule is in the air, so
     // no frame of the flight may be narrower than it.
@@ -479,7 +489,7 @@ describe('native sent-bubble flight', () => {
     const echo = await rig.add('echo', message, false, 260, 570)
     const ghost = visual()
     calls[0]!.animation.currentTime = 260
-    const sampled = createSendFlight(box(382.72, 423.28, 700, 98), box(260, 510, 120, 570), 382.72)(0.5)
+    const sampled = createSendFlight(box(736, 70, 700, 98), box(260, 510, 120, 570), 736)(0.5)
     echo.remove()
     await rig.add('user', message, false, 477.36, 570)
     const widths = paintedFrames(ghost, calls[3]!.frames).map(frame => Number.parseFloat(frame.width!))

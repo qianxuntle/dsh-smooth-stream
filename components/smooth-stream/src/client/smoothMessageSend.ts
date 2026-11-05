@@ -13,7 +13,6 @@ import {
  */
 
 const FRAME_SAMPLES = 64
-const MAX_FLIGHT_RADIUS = 24
 const WRAP_FADE_MS = 90
 const WRAP_LINE_EPS = 1
 const ECHO_TTL_MS = 5000
@@ -187,10 +186,6 @@ function roundedOffset(value: number): number {
   return Math.round(value * 100) / 100
 }
 
-function roundedScale(value: number): number {
-  return Math.round(value * 1_000_000) / 1_000_000
-}
-
 function topLeftRadius(element: HTMLElement, width: number, height: number): number {
   const value = getComputedStyle(element).borderTopLeftRadius
   const numeric = Number.parseFloat(value)
@@ -199,12 +194,6 @@ function topLeftRadius(element: HTMLElement, width: number, height: number): num
   return Math.max(0, Math.min(value.includes('%') ? height * numeric / 100 : numeric, limit))
 }
 
-function radiusAt(start: number, end: number, time: number, width: number, height: number): number {
-  // CSS scales corner radii down when they cannot fit the box. Clamp both axes
-  // together first so a short capsule never turns a circular corner into an oval.
-  return Math.max(0, Math.min(MAX_FLIGHT_RADIUS, width / 2, height / 2,
-    start + (end - start) * time))
-}
 
 /**
  * Capsule opacity: opaque for the whole flight, then a linear dissolve across the
@@ -227,37 +216,42 @@ export function ghostOpacityAt(time: number, phase: number, revealAt = SEND_REVE
   return Math.max(0, 1 - (absolute - revealAt) / (1 - revealAt))
 }
 
-/** The capsule moves and resizes without animating transcript layout. */
-function compositorFrames(
+/**
+ * One fixed-size capsule clipped down to the sampled box, exactly like
+ * repro/bubble-path-demo.html: the element keeps its composer-sized box and the
+ * animation only moves it and clips its left and bottom edges. Nothing is scaled,
+ * so the bubble's paint is never magnified into a larger bubble — the capsule is
+ * a clipped window onto that box, and its corners stay the bubble's radius.
+ */
+function clipFrames(
   sampleAt: (time: number) => FlightSample, target: DOMRect,
-  startRadius: number, endRadius: number, phase: number,
+  boxWidth: number, boxHeight: number, radius: number, phase: number,
 ): Keyframe[] {
   const frames: Keyframe[] = []
   for (let i = 0; i <= FRAME_SAMPLES; i++) {
     const time = i / FRAME_SAMPLES
     const sample = sampleAt(time)
-    const scaleX = sample.width / target.width
-    const scaleY = sample.height / target.height
-    const radius = radiusAt(startRadius, endRadius, time, sample.width, sample.height)
+    // The right edge is what the flight pins to the bubble; the visible left edge
+    // and bottom come from the clip, so the box never changes size.
     frames.push({ offset: time,
-      transform: `translate3d(${roundedOffset(sample.x - target.left)}px, ${roundedOffset(sample.y - target.top)}px, 0) scale(${roundedScale(scaleX)}, ${roundedScale(scaleY)})`,
-      borderRadius: `${roundedScale(radius / scaleX)}px / ${roundedScale(radius / scaleY)}px`,
+      transform: `translate3d(${roundedOffset(sample.x + sample.width - target.right)}px, ${roundedOffset(sample.y - target.top)}px, 0)`,
+      clipPath: `inset(0px 0px ${rounded(boxHeight - sample.height)}px ${rounded(boxWidth - sample.width)}px round ${rounded(radius)}px)`,
       opacity: ghostOpacityAt(time, phase),
     })
   }
   return frames
 }
 
-/** Counter the capsule's scale so the text keeps its native size. */
-function counterScaleFrames(
-  sampleAt: (time: number) => FlightSample, target: DOMRect,
+/** Keep the flying text pinned to the capsule's visible left edge. */
+function textShiftFrames(
+  sampleAt: (time: number) => FlightSample, boxWidth: number,
 ): Keyframe[] {
   const frames: Keyframe[] = []
   for (let i = 0; i <= FRAME_SAMPLES; i++) {
     const time = i / FRAME_SAMPLES
     const sample = sampleAt(time)
     frames.push({ offset: time,
-      transform: `scale(${roundedScale(target.width / sample.width)}, ${roundedScale(target.height / sample.height)})`,
+      transform: `translate3d(${roundedOffset(boxWidth - sample.width)}px, 0, 0)`,
     })
   }
   return frames
@@ -428,7 +422,6 @@ function startMotion(
   continuation?: { layer: HTMLElement; ghost: HTMLElement; label: HTMLElement; width: number; height: number; right: number; top: number; ms: number; phase: number },
   ensureScrollPosition?: (flow: HTMLElement) => void,
   submittedOrigin?: DOMRect,
-  submittedRadius?: number,
 ): FunnelMotion | undefined {
   // Attachment-only messages carry no text, but they still get the flight: the
   // capsule is the bubble's paint and an empty label is a valid capsule. Bailing
@@ -450,25 +443,22 @@ function startMotion(
   const scrollRect = scroll.getBoundingClientRect()
   const layerLeft = anchorRect.left - scrollRect.left + scroll.scrollLeft - scroll.clientLeft
   const layerTop = anchorRect.top - scrollRect.top + scroll.scrollTop - scroll.clientTop
-  // The capsule leaves the composer as a wide pill, but not one the size of the
-  // whole panel. 338f99f matched the demo by starting from the entire composer
-  // card, which scaled the bubble up to the card on every send — the transport's
-  // full width is wider than any bubble it lands in, so short messages looked
-  // enlarged before they flew. This restores the 79507bb rule: about half the
-  // composer width, clamped to the row it lands in, never narrower than the bubble.
-  const rowWidth = row.getBoundingClientRect().width
-  const fromWidth = continuation?.width
-    ?? Math.max(target.width, Math.min(origin.width * 0.52,
-      rowWidth > 0 ? rowWidth * 0.82 : origin.width))
+  // The demo's start: the capsule IS the composer's box — full width, full height,
+  // its own place on screen — and the flight clips it down instead of scaling the
+  // bubble up to it. Its overlay is anchored to the flow, so the box may extend
+  // past the content column; the left edge starts where the typed text is.
+  const fromWidth = continuation?.width ?? origin.width
   const fromHeight = continuation?.height ?? origin.height
   if (!Number.isFinite(fromWidth) || fromWidth <= 0 || !Number.isFinite(fromHeight) || fromHeight <= 0) {
     return undefined
   }
   const paint = getComputedStyle(bubble)
-  const startRadius = continuation === undefined
-    ? submittedRadius ?? (card === null ? 0 : topLeftRadius(card, origin.width, origin.height))
-    : topLeftRadius(continuation.ghost, fromWidth, fromHeight)
   const endRadius = topLeftRadius(bubble, target.width, target.height)
+  // The capsule is one fixed box, like the demo: as wide as the widest frame it
+  // paints and as tall as the tallest. Nothing scales — the clip trims the box and
+  // the corners stay the bubble's radius, so no bubble paint is ever magnified.
+  const boxWidth = Math.max(fromWidth, target.width)
+  const boxHeight = Math.max(fromHeight, target.height)
   const layer = continuation?.layer ?? document.createElement('div')
   layer.setAttribute('data-smooth-send-layer', '')
   layer.setAttribute('data-plugin', 'dsh-smooth-output')
@@ -479,16 +469,15 @@ function startMotion(
     width: '0', height: '0', overflow: 'visible', contain: 'layout style',
     pointerEvents: 'none', zIndex: '9',
   })
-  const ghost = continuation?.ghost ?? visualBubble(bubble, fromWidth, fromHeight)
+  const ghost = continuation?.ghost ?? visualBubble(bubble, boxWidth, boxHeight)
   ghost.style.position = 'absolute'
   if (ghost.parentElement !== layer) layer.appendChild(ghost)
   if (layer.parentElement !== scroll) scroll.appendChild(layer)
-  const boxLeft = target.left - anchorRect.left
-  const boxTop = target.top - anchorRect.top
-  ghost.style.left = `${boxLeft}px`
-  ghost.style.top = `${boxTop}px`
-  ghost.style.width = `${target.width}px`
-  ghost.style.height = `${target.height}px`
+  // Right-aligned to the bubble: the clip opens from the left as the capsule flies.
+  ghost.style.left = `${target.right - boxWidth - anchorRect.left}px`
+  ghost.style.top = `${target.top - anchorRect.top}px`
+  ghost.style.width = `${boxWidth}px`
+  ghost.style.height = `${boxHeight}px`
   const fromRight = continuation?.right ?? origin.right
   const fromTop = continuation?.top ?? origin.top
   const from: FlightBox = {
@@ -517,11 +506,9 @@ function startMotion(
     : measureWrap(textNode, paint, layer, fromWidth, target.width, target.height)
   const changesLineCount = wrapPlan !== undefined && wrapPlan.steps.length > 0
   if (textNode !== null && !changesLineCount) textNode.style.width = `${rounded(target.width)}px`
-  label.style.transformOrigin = 'top left'
   label.style.textAlign = paint.textAlign
-  ghost.style.transformOrigin = 'top left'
-  ghost.style.willChange = 'transform, opacity'
-  const frames = compositorFrames(sampleAt, target, startRadius, endRadius, phase)
+  ghost.style.willChange = 'transform, clip-path, opacity'
+  const frames = clipFrames(sampleAt, target, boxWidth, boxHeight, endRadius, phase)
   const animation = ghost.animate(frames, { duration, easing: 'linear', fill: 'both' })
   animation.pause?.()
   animation.currentTime = 0
@@ -529,10 +516,12 @@ function startMotion(
     { duration, easing: 'linear', fill: 'both' })
   reveal.pause?.()
   reveal.currentTime = 0
-  const textMotion = label.animate(counterScaleFrames(sampleAt, target),
+  // The capsule's visible left edge is the clip, so the text rides it by shifting
+  // right by exactly the amount clipped away.
+  const textMotion = textNode?.animate(textShiftFrames(sampleAt, boxWidth),
     { duration, easing: 'linear', fill: 'both' })
-  textMotion.pause?.()
-  textMotion.currentTime = 0
+  textMotion?.pause?.()
+  if (textMotion !== undefined) textMotion.currentTime = 0
   const wrapMotion = changesLineCount && textNode !== null && wrapPlan !== undefined
     ? textNode.animate(wrapFrames(sampleAt, wrapPlan, duration),
       { duration, easing: 'linear', fill: 'both' }) : undefined
@@ -548,7 +537,7 @@ function startMotion(
       animation.cancel()
       if (flightFrame !== undefined) cancelAnimationFrame(flightFrame)
       reveal.cancel()
-      textMotion.cancel()
+      textMotion?.cancel()
       wrapMotion?.cancel()
       layer.remove()
       onDone(motion)
@@ -576,7 +565,7 @@ function startMotion(
       animation.cancel()
       if (flightFrame !== undefined) cancelAnimationFrame(flightFrame)
       reveal.cancel()
-      textMotion.cancel()
+      textMotion?.cancel()
       wrapMotion?.cancel()
       onDone(motion)
       const nextRow = next.closest<HTMLElement>(ROW_SELECTOR) ?? row
@@ -620,7 +609,6 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   const positionedScrolls = new Map<HTMLElement, string>()
   let submittedAt = 0
   let submittedOrigin: DOMRect | undefined
-  let submittedRadius: number | undefined
   let existingAtSubmit = false
   let composerDrop: { top: number; left: number; at: number } | undefined
   let composerDropFrame: number | undefined
@@ -711,8 +699,6 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     // The capsule leaves the text area the message was typed into, not the whole
     // panel: the panel's gutters made short messages look scaled up before flying.
     submittedOrigin = composerFlightOrigin(card, input)
-    submittedRadius = card !== null && card !== undefined && panel !== undefined
-      ? topLeftRadius(card, panel.width, panel.height) : undefined
     existingAtSubmit = document.querySelector('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]') !== null
       || (panel !== undefined && panel.top >= window.innerHeight * 0.7)
     if (!allowed() || existingAtSubmit || panel === undefined || submittedOrigin === undefined) return
@@ -770,8 +756,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         echoes.set(flow, queue)
         if (bubble !== undefined && allowed()) register(startMotion(bubble, row, done,
           undefined, ensureScrollPosition,
-          Date.now() - submittedAt < 1000 ? submittedOrigin : undefined,
-          Date.now() - submittedAt < 1000 ? submittedRadius : undefined), echo)
+          Date.now() - submittedAt < 1000 ? submittedOrigin : undefined), echo)
         continue
       }
 
@@ -792,7 +777,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
       }
       if (bubble !== undefined && flows.has(flow) && Date.now() - submittedAt < 1000 && allowed()) {
         register(startMotion(bubble, row, done, undefined, ensureScrollPosition,
-          submittedOrigin, submittedRadius))
+          submittedOrigin))
       }
     }
     for (const removed of removedEchoes) {
