@@ -5,10 +5,11 @@ import {
 
 /**
  * Send the composed message out of the input box and into its bubble.
- * The capsule starts as the composer's own box and ends as the sent bubble, so
- * its visible width, height, and position share one animation. The right edge
- * crosses only the few pixels between composer and bubble, while the left edge
- * follows the demo's arc across the row. The visual shares the transcript's scroller.
+ * The capsule starts as the composer's text area — the box the message was typed
+ * into, not the whole panel — and ends as the sent bubble, so its visible width,
+ * height, and position share one animation. The right edge crosses only the few
+ * pixels between composer and bubble, while the left edge follows the demo's arc
+ * across the row. The visual shares the transcript's scroller.
  */
 
 const FRAME_SAMPLES = 64
@@ -397,7 +398,27 @@ export function revealFrames(phase: number, revealAt = SEND_REVEAL_OFFSET): Keyf
 }
 
 /**
- * One native bubble and one visual. The visual is the composer's box that
+ * Where the flight starts: the composer's text area, not its whole panel.
+ *
+ * The panel's gutters and empty chrome are wider than any bubble a message can
+ * land in, so starting from the panel scaled the bubble up to it and every send
+ * looked enlarged before it flew. The typed area is the box the message actually
+ * leaves. Kernels that expose no sized text area keep the panel as the origin.
+ * @param card - the composer panel, used for the fallback box and its radius.
+ * @param input - the composer's text area when the kernel exposes one.
+ * @returns the origin box, or undefined when neither element is laid out.
+ */
+function composerFlightOrigin(
+  card: HTMLElement | null,
+  input: HTMLElement | null,
+): DOMRect | undefined {
+  const text = input?.getBoundingClientRect()
+  if (text !== undefined && text.width > 0 && text.height > 0) return text
+  return card?.getBoundingClientRect()
+}
+
+/**
+ * One native bubble and one visual. The visual is the composer's text area that
  * contracts onto the bubble. Its scrolling overlay is outside the clipped chat
  * content so the complete capsule remains visible over the composer.
  */
@@ -414,9 +435,10 @@ function startMotion(
   // on empty text used to leave image-only sends with no animation at all.
   if (typeof bubble.animate !== 'function') return undefined
   const target = bubble.getBoundingClientRect()
-  const composer = document.querySelector<HTMLElement>('[data-composer-card], [data-composer-input]')
+  const card = document.querySelector<HTMLElement>('[data-composer-card]')
+  const input = document.querySelector<HTMLElement>('[data-composer-input]')
   const origin = continuation === undefined && submittedOrigin !== undefined
-    ? submittedOrigin : composer?.getBoundingClientRect()
+    ? submittedOrigin : composerFlightOrigin(card, input)
   if (target.width <= 0 || target.height <= 0 || origin === undefined || origin.width <= 0 || origin.height <= 0) return undefined
   const flow = row.closest<HTMLElement>('[data-chat-flow]')
   if (flow === null) return undefined
@@ -428,8 +450,8 @@ function startMotion(
   const scrollRect = scroll.getBoundingClientRect()
   const layerLeft = anchorRect.left - scrollRect.left + scroll.scrollLeft - scroll.clientLeft
   const layerTop = anchorRect.top - scrollRect.top + scroll.scrollTop - scroll.clientTop
-  // The demo starts at the complete composer card, including its 16px gutters.
-  // Its overlay is anchored to the flow, but may extend past the content column.
+  // The flight leaves the composer's text area; its overlay is anchored to the
+  // flow, and may extend past the content column.
   const fromWidth = continuation?.width ?? origin.width
   const fromHeight = continuation?.height ?? origin.height
   if (!Number.isFinite(fromWidth) || fromWidth <= 0 || !Number.isFinite(fromHeight) || fromHeight <= 0) {
@@ -437,7 +459,7 @@ function startMotion(
   }
   const paint = getComputedStyle(bubble)
   const startRadius = continuation === undefined
-    ? submittedRadius ?? (composer === null ? 0 : topLeftRadius(composer, origin.width, origin.height))
+    ? submittedRadius ?? (card === null ? 0 : topLeftRadius(card, origin.width, origin.height))
     : topLeftRadius(continuation.ghost, fromWidth, fromHeight)
   const endRadius = topLeftRadius(bubble, target.width, target.height)
   const layer = continuation?.layer ?? document.createElement('div')
@@ -676,14 +698,18 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     }
     submittedAt = Date.now()
     const card = target.closest<HTMLElement>('[data-composer-card]')
-    const rect = card?.getBoundingClientRect()
-    submittedOrigin = rect
-    submittedRadius = card !== null && card !== undefined && rect !== undefined
-      ? topLeftRadius(card, rect.width, rect.height) : undefined
+    const panel = card?.getBoundingClientRect()
+    const input = card?.querySelector<HTMLElement>('[data-composer-input]')
+      ?? target.closest<HTMLElement>('[data-composer-input]')
+    // The capsule leaves the text area the message was typed into, not the whole
+    // panel: the panel's gutters made short messages look scaled up before flying.
+    submittedOrigin = composerFlightOrigin(card, input)
+    submittedRadius = card !== null && card !== undefined && panel !== undefined
+      ? topLeftRadius(card, panel.width, panel.height) : undefined
     existingAtSubmit = document.querySelector('[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]') !== null
-      || (rect !== undefined && rect.top >= window.innerHeight * 0.7)
-    if (!allowed() || existingAtSubmit || rect === undefined) return
-    composerDrop = { top: rect.top, left: rect.left, at: performance.now() }
+      || (panel !== undefined && panel.top >= window.innerHeight * 0.7)
+    if (!allowed() || existingAtSubmit || panel === undefined || submittedOrigin === undefined) return
+    composerDrop = { top: panel.top, left: panel.left, at: performance.now() }
     if (composerDropFrame === undefined) composerDropFrame = requestAnimationFrame(sampleComposerDrop)
   }
   document.addEventListener('keydown', onSendGesture, true)

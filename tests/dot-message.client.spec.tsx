@@ -189,6 +189,19 @@ describe('native sent-bubble flight', () => {
       { opacity: 0, offset: 0.86 }, { opacity: 1, offset: 1 }])
   })
 
+  it('leaves the composer text area instead of scaling the bubble to the whole panel', async () => {
+    const rig = scene()
+    // A kernel that exposes the typed box: the flight must start there. Starting
+    // from the panel's gutters scaled the bubble up on every send, so short
+    // messages looked enlarged before they flew.
+    document.querySelector<HTMLElement>('[data-composer-input]')!.getBoundingClientRect =
+      () => box(520, 100, 310, 36)
+    await rig.add('echo')
+    const frames = visualFrames()
+    expect(frames[0]).toMatchObject({ left: '30px', top: '210px', width: '520px', height: '36px' })
+    expect(frames.at(-1)).toMatchObject({ left: '640px', top: '20px', width: '60px', height: '36px' })
+  })
+
   it('keeps the same sampled curve without waypoint braking', async () => {
     const rig = scene()
     await rig.add('echo')
