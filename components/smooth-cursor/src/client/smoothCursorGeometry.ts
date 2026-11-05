@@ -20,6 +20,40 @@ interface LineRect {
   height: number
 }
 
+interface CursorMirror {
+  host: HTMLDivElement
+  mirror: HTMLDivElement
+  text: Text
+  marker: HTMLSpanElement
+  style: string
+}
+
+const mirrors = new WeakMap<Document, CursorMirror>()
+
+function mirrorFor(document: Document): CursorMirror {
+  const existing = mirrors.get(document)
+  if (existing?.host.isConnected) return existing
+  const host = document.createElement('div')
+  host.className = 'dsh-cursor-measurement'
+  host.setAttribute('aria-hidden', 'true')
+  host.style.cssText = 'position:fixed;left:-10000px;top:0;width:0;height:0;contain:strict;visibility:hidden;pointer-events:none;overflow:hidden'
+  const mirror = document.createElement('div')
+  const text = document.createTextNode('')
+  const marker = document.createElement('span')
+  marker.textContent = '\u200B'
+  mirror.append(text, marker)
+  host.attachShadow({ mode: 'closed' }).appendChild(mirror)
+  document.body.appendChild(host)
+  const entry = { host, mirror, text, marker, style: '' }
+  mirrors.set(document, entry)
+  return entry
+}
+
+export function disposeCursorGeometry(document: Document): void {
+  mirrors.get(document)?.host.remove()
+  mirrors.delete(document)
+}
+
 function contentEditableCaretRect(
   editor: HTMLElement, range: Range, direction: string, lineHeight: number,
 ): LineRect | null {
@@ -187,11 +221,14 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
   const previewText = el.value.substring(0, selection)
   const useTextAlign = previewText.length > 0 ? (computed.textAlign || 'start') : 'start'
 
-  const mirror = document.createElement('div')
-  mirror.style.cssText = 'position:absolute;visibility:hidden;left:-10000px;top:0;'
+  const measurement = mirrorFor(el.ownerDocument)
+  const { mirror, text, marker } = measurement
+  const searchWidth = el instanceof HTMLInputElement && el.type === 'search'
+    ? `;width:${Math.max(0, contentWidth - 14)}px` : ''
+  const mirrorStyle = 'position:absolute;visibility:hidden;left:0;top:0;'
     + (isTextarea
       ? `white-space:pre-wrap;word-wrap:break-word;overflow:hidden;width:${contentWidth}px`
-      : 'white-space:pre')
+      : `white-space:pre${searchWidth}`)
     + `;font:${computed.font}`
     + `;line-height:${lineHeight}px;letter-spacing:${computed.letterSpacing}`
     + `;text-transform:${computed.textTransform};text-indent:${computed.textIndent}`
@@ -202,26 +239,13 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
     + `;word-spacing:${computed.wordSpacing || 'normal'}`
     + `;font-kerning:${computed.fontKerning || 'auto'}`
     + ';padding:0;border:0;margin:0'
+    + `;-webkit-text-security:${isPassword ? computed.getPropertyValue('-webkit-text-security') || 'disc' : 'none'}`
+  if (measurement.style !== mirrorStyle) {
+    mirror.style.cssText = mirrorStyle
+    measurement.style = mirrorStyle
+  }
 
-  // <input type="search"> carries Chromium's native cancel button, which takes
-  // space without entering padding or the value's layout box. The mirror would
-  // otherwise be ~14px too wide and the caret drifted right of the text.
-  if (el instanceof HTMLInputElement && el.type === 'search' && !isTextarea) {
-    mirror.style.width = `${Math.max(0, contentWidth - 14)}px`
-  }
-  if (isPassword) {
-    // Password fields render security discs, not the source characters. Mirror
-    // that rendering so narrow and wide characters cannot accumulate horizontal
-    // error before the synthetic caret. Set through the custom-property API: the
-    // prefixed property is not in the DOM typings.
-    mirror.style.setProperty('-webkit-text-security',
-      computed.getPropertyValue('-webkit-text-security') || 'disc')
-  }
-  mirror.textContent = previewText
-  const marker = document.createElement('span')
-  marker.textContent = '\u200B'
-  mirror.appendChild(marker)
-  document.body.appendChild(mirror)
+  text.data = previewText
 
   const markerRect = marker.getBoundingClientRect()
   const mirrorRect = mirror.getBoundingClientRect()
@@ -248,7 +272,7 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
     cursorTop = lineBoxTop + (markerRect.top - mirrorRect.top) + glyphOffsetTop
   }
   const x = rect.left + borderLeft + paddingLeft + markerRect.left - mirrorRect.left - el.scrollLeft
-  mirror.remove()
+  text.data = ''
 
   // Scrolled-out rows and off-viewport positions hide the caret.
   if (x < rect.left - 1 || x > rect.right + 1 || cursorTop < rect.top - 1 || cursorTop > rect.bottom - 1) {

@@ -14,10 +14,10 @@ const toNs = (ns: string): SettingsNamespace =>
     ? (DshSettings as unknown as { settingsNamespace: (v: string) => SettingsNamespace }).settingsNamespace(ns)
     : (ns as SettingsNamespace)
 import { afterEach, describe, expect, it } from 'vitest'
-import { STREAM_PACKAGE_NAME, STREAM_PACKAGE_VERSION } from '../src/package-meta.ts'
-import { apply, Config } from '../src/plugin.ts'
-import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../src/settings-api.ts'
-import { STREAM_SETTINGS_NS, DEFAULT_STREAM_SETTINGS } from '../src/settings.ts'
+import { STREAM_PACKAGE_NAME, STREAM_PACKAGE_VERSION } from '../shared/package-meta.ts'
+import { apply, Config } from '../components/smooth-stream/src/plugin.ts'
+import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../components/smooth-stream/src/settings-api.ts'
+import { STREAM_SETTINGS_NS, DEFAULT_STREAM_SETTINGS } from '../components/smooth-stream/src/settings.ts'
 
 /** In-memory settings provider -- same shape as the Harness's own specs. */
 class MemorySettings extends SettingsProvider {

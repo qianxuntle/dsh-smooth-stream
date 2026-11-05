@@ -8,7 +8,7 @@ import {
  * The capsule starts as the composer's own box and ends as the sent bubble, so
  * its visible width, height, and position share one animation. The right edge
  * crosses only the few pixels between composer and bubble, while the left edge
- * follows the demo's arc across the row. The visual stays in the scrolling flow.
+ * follows the demo's arc across the row. The visual shares the transcript's scroller.
  */
 
 const FRAME_SAMPLES = 64
@@ -39,12 +39,13 @@ interface PendingEcho {
 interface FunnelMotion {
   readonly target: HTMLElement
   readonly duration: number
+  readonly layer: HTMLElement
   readonly ghost: HTMLElement
   readonly label: HTMLElement
   readonly animation: Animation
   readonly reveal: Animation
   stop(): void
-  retarget(bubble: HTMLElement, phase: number): FunnelMotion | undefined
+  retarget(bubble: HTMLElement): FunnelMotion | undefined
 }
 
 function reducedMotion(preference: 'auto' | 'force-smooth' | 'force-reduced'): boolean {
@@ -85,6 +86,7 @@ function visualBubble(source: HTMLElement, width: number, height: number): HTMLE
   ghost.setAttribute('data-smooth-funnel-visual', '')
   const paint = getComputedStyle(source)
   for (const property of [
+    'background-color', 'background-image', 'background-size', 'background-position', 'color',
     'border-radius', 'border-color',
     'border-style', 'border-width', 'box-shadow', 'font-family', 'font-size',
     'font-weight', 'line-height', 'letter-spacing', 'text-align',
@@ -184,6 +186,10 @@ function roundedOffset(value: number): number {
   return Math.round(value * 100) / 100
 }
 
+function roundedScale(value: number): number {
+  return Math.round(value * 1_000_000) / 1_000_000
+}
+
 function topLeftRadius(element: HTMLElement, width: number, height: number): number {
   const value = getComputedStyle(element).borderTopLeftRadius
   const numeric = Number.parseFloat(value)
@@ -197,20 +203,6 @@ function radiusAt(start: number, end: number, time: number, width: number, heigh
   // together first so a short capsule never turns a circular corner into an oval.
   return Math.max(0, Math.min(MAX_FLIGHT_RADIUS, width / 2, height / 2,
     start + (end - start) * time))
-}
-
-/** Match a visible width back to the sampled flight after a Host render stall. */
-function phaseAtWidth(sampleAt: (time: number) => FlightSample, width: number, fallback: number): number {
-  const start = sampleAt(0).width
-  const end = sampleAt(1).width
-  if (start - end < 1) return fallback
-  let lo = 0, hi = 1
-  for (let i = 0; i < 20; i++) {
-    const mid = (lo + hi) / 2
-    if (sampleAt(mid).width > width) lo = mid
-    else hi = mid
-  }
-  return Math.max(0, Math.min(1, (lo + hi) / 2))
 }
 
 /**
@@ -234,29 +226,7 @@ export function ghostOpacityAt(time: number, phase: number, revealAt = SEND_REVE
   return Math.max(0, 1 - (absolute - revealAt) / (1 - revealAt))
 }
 
-/** Animate the visible box itself so its text cannot lag behind a separate clip. */
-function funnelFrames(
-  sampleAt: (time: number) => FlightSample,
-  anchorRect: DOMRect, startRadius: number, endRadius: number, phase: number,
-): Keyframe[] {
-  const frames: Keyframe[] = []
-  for (let i = 0; i <= FRAME_SAMPLES; i++) {
-    const time = i / FRAME_SAMPLES
-    const sample = sampleAt(time)
-    frames.push({
-      offset: time,
-      left: `${rounded(sample.x - anchorRect.left)}px`,
-      top: `${rounded(sample.y - anchorRect.top)}px`,
-      width: `${rounded(sample.width)}px`,
-      height: `${rounded(sample.height)}px`,
-      borderRadius: `${rounded(radiusAt(startRadius, endRadius, time, sample.width, sample.height))}px`,
-      opacity: ghostOpacityAt(time, phase),
-    })
-  }
-  return frames
-}
-
-/** The one-line capsule can move and resize entirely on the compositor. */
+/** The capsule moves and resizes without animating transcript layout. */
 function compositorFrames(
   sampleAt: (time: number) => FlightSample, target: DOMRect,
   startRadius: number, endRadius: number, phase: number,
@@ -269,15 +239,15 @@ function compositorFrames(
     const scaleY = sample.height / target.height
     const radius = radiusAt(startRadius, endRadius, time, sample.width, sample.height)
     frames.push({ offset: time,
-      transform: `translate3d(${roundedOffset(sample.x - target.left)}px, ${roundedOffset(sample.y - target.top)}px, 0) scale(${rounded(sample.width / target.width)}, ${rounded(sample.height / target.height)})`,
-      borderRadius: `${rounded(radius / scaleX)}px / ${rounded(radius / scaleY)}px`,
+      transform: `translate3d(${roundedOffset(sample.x - target.left)}px, ${roundedOffset(sample.y - target.top)}px, 0) scale(${roundedScale(scaleX)}, ${roundedScale(scaleY)})`,
+      borderRadius: `${roundedScale(radius / scaleX)}px / ${roundedScale(radius / scaleY)}px`,
       opacity: ghostOpacityAt(time, phase),
     })
   }
   return frames
 }
 
-/** Counter the capsule's scale so the one-line text keeps its native size. */
+/** Counter the capsule's scale so the text keeps its native size. */
 function counterScaleFrames(
   sampleAt: (time: number) => FlightSample, target: DOMRect,
 ): Keyframe[] {
@@ -286,7 +256,7 @@ function counterScaleFrames(
     const time = i / FRAME_SAMPLES
     const sample = sampleAt(time)
     frames.push({ offset: time,
-      transform: `scale(${rounded(target.width / sample.width)}, ${rounded(target.height / sample.height)})`,
+      transform: `scale(${roundedScale(target.width / sample.width)}, ${roundedScale(target.height / sample.height)})`,
     })
   }
   return frames
@@ -393,6 +363,27 @@ function wrapWidthAt(sample: FlightSample, time: number, plan: WrapPlan | undefi
   return Math.max(0, Math.min(width, sample.width))
 }
 
+function wrapFrames(
+  sampleAt: (time: number) => FlightSample, plan: WrapPlan, duration: number,
+): Keyframe[] {
+  const frames: Keyframe[] = []
+  let previousLines = 1
+  let fadeStarted = -Infinity
+  for (let index = 0; index <= FRAME_SAMPLES; index++) {
+    const time = index / FRAME_SAMPLES
+    const width = wrapWidthAt(sampleAt(time), time, plan)
+    const lines = plan.steps.reduce((count, step) => width <= step.width ? step.lines : count, 1)
+    if (index > 0 && lines > previousLines) fadeStarted = time * duration
+    frames.push({
+      offset: time,
+      width: `${rounded(width)}px`,
+      opacity: 0.55 + 0.45 * Math.min(1, (time * duration - fadeStarted) / WRAP_FADE_MS),
+    })
+    previousLines = lines
+  }
+  return frames
+}
+
 export function revealFrames(phase: number, revealAt = SEND_REVEAL_OFFSET): Keyframe[] {
   const revealOffset = (revealAt - phase) / (1 - phase)
   // The bubble is fully opaque the instant the capsule starts dissolving: the
@@ -407,14 +398,14 @@ export function revealFrames(phase: number, revealAt = SEND_REVEAL_OFFSET): Keyf
 
 /**
  * One native bubble and one visual. The visual is the composer's box that
- * contracts onto the bubble, and it always lives inside the scrolling flow so
- * the transcript keeps it anchored while the flight is in the air.
+ * contracts onto the bubble. Its scrolling overlay is outside the clipped chat
+ * content so the complete capsule remains visible over the composer.
  */
 function startMotion(
   bubble: HTMLElement, row: HTMLElement,
   onDone: (motion: FunnelMotion) => void,
-  continuation?: { ghost: HTMLElement; label: HTMLElement; width: number; height: number; right: number; top: number; ms: number; phase: number },
-  ensureFlowPosition?: (flow: HTMLElement) => void,
+  continuation?: { layer: HTMLElement; ghost: HTMLElement; label: HTMLElement; width: number; height: number; right: number; top: number; ms: number; phase: number },
+  ensureScrollPosition?: (flow: HTMLElement) => void,
   submittedOrigin?: DOMRect,
   submittedRadius?: number,
 ): FunnelMotion | undefined {
@@ -426,12 +417,17 @@ function startMotion(
   const composer = document.querySelector<HTMLElement>('[data-composer-card], [data-composer-input]')
   const origin = continuation === undefined && submittedOrigin !== undefined
     ? submittedOrigin : composer?.getBoundingClientRect()
-  if (target.width <= 0 || origin === undefined || origin.width <= 0 || origin.height <= 0) return undefined
+  if (target.width <= 0 || target.height <= 0 || origin === undefined || origin.width <= 0 || origin.height <= 0) return undefined
   const flow = row.closest<HTMLElement>('[data-chat-flow]')
   if (flow === null) return undefined
-  ensureFlowPosition?.(flow)
+  const scroll = flow.closest<HTMLElement>('[data-conversation-scroll]')
+  if (scroll === null) return undefined
+  ensureScrollPosition?.(flow)
   const anchor: HTMLElement = flow
   const anchorRect = anchor.getBoundingClientRect()
+  const scrollRect = scroll.getBoundingClientRect()
+  const layerLeft = anchorRect.left - scrollRect.left + scroll.scrollLeft - scroll.clientLeft
+  const layerTop = anchorRect.top - scrollRect.top + scroll.scrollTop - scroll.clientTop
   // The demo starts at the complete composer card, including its 16px gutters.
   // Its overlay is anchored to the flow, but may extend past the content column.
   const fromWidth = continuation?.width ?? origin.width
@@ -439,9 +435,25 @@ function startMotion(
   if (!Number.isFinite(fromWidth) || fromWidth <= 0 || !Number.isFinite(fromHeight) || fromHeight <= 0) {
     return undefined
   }
+  const paint = getComputedStyle(bubble)
+  const startRadius = continuation === undefined
+    ? submittedRadius ?? (composer === null ? 0 : topLeftRadius(composer, origin.width, origin.height))
+    : topLeftRadius(continuation.ghost, fromWidth, fromHeight)
+  const endRadius = topLeftRadius(bubble, target.width, target.height)
+  const layer = continuation?.layer ?? document.createElement('div')
+  layer.setAttribute('data-smooth-send-layer', '')
+  layer.setAttribute('data-plugin', 'dsh-smooth-output')
+  layer.setAttribute('aria-hidden', 'true')
+  layer.setAttribute('inert', '')
+  Object.assign(layer.style, {
+    position: 'absolute', left: `${layerLeft}px`, top: `${layerTop}px`,
+    width: '0', height: '0', overflow: 'visible', contain: 'layout style',
+    pointerEvents: 'none', zIndex: '9',
+  })
   const ghost = continuation?.ghost ?? visualBubble(bubble, fromWidth, fromHeight)
   ghost.style.position = 'absolute'
-  if (ghost.parentElement !== anchor) anchor.appendChild(ghost)
+  if (ghost.parentElement !== layer) layer.appendChild(ghost)
+  if (layer.parentElement !== scroll) scroll.appendChild(layer)
   const boxLeft = target.left - anchorRect.left
   const boxTop = target.top - anchorRect.top
   ghost.style.left = `${boxLeft}px`
@@ -461,11 +473,6 @@ function startMotion(
   const sampleAt = createSendFlight(from, landing, fromWidth)
   const duration = continuation?.ms ?? SEND_FLIGHT_MS
   const phase = continuation?.phase ?? 0
-  const paint = getComputedStyle(bubble)
-  const startRadius = continuation === undefined
-    ? submittedRadius ?? (composer === null ? 0 : topLeftRadius(composer, origin.width, origin.height))
-    : topLeftRadius(ghost, fromWidth, fromHeight)
-  const endRadius = topLeftRadius(bubble, target.width, target.height)
   const label = continuation?.label ?? visualLabel(bubble)
   if (label.parentElement !== ghost) ghost.appendChild(label)
   label.style.left = '0'
@@ -478,55 +485,33 @@ function startMotion(
   let active = true
   const textNode = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')
   const wrapPlan = textNode === null ? undefined
-    : measureWrap(textNode, paint, anchor, fromWidth, target.width, target.height)
+    : measureWrap(textNode, paint, layer, fromWidth, target.width, target.height)
   const changesLineCount = wrapPlan !== undefined && wrapPlan.steps.length > 0
-  const compositor = singleLineBubble(paint, target.height) && !changesLineCount
   if (textNode !== null && !changesLineCount) textNode.style.width = `${rounded(target.width)}px`
-  label.style.transformOrigin = compositor ? 'top left' : ''
+  label.style.transformOrigin = 'top left'
   label.style.textAlign = paint.textAlign
-  ghost.style.transformOrigin = compositor ? 'top left' : 'right center'
-  ghost.style.willChange = compositor ? 'transform, opacity' : 'left, top, width, height, opacity'
-  const frames = compositor
-    ? compositorFrames(sampleAt, target, startRadius, endRadius, phase)
-    : funnelFrames(sampleAt, anchorRect, startRadius, endRadius, phase)
+  ghost.style.transformOrigin = 'top left'
+  ghost.style.willChange = 'transform, opacity'
+  const frames = compositorFrames(sampleAt, target, startRadius, endRadius, phase)
   const animation = ghost.animate(frames, { duration, easing: 'linear', fill: 'both' })
   animation.pause?.()
   animation.currentTime = 0
-  const paintText = (): void => {
-    if (!active || textNode === null || !changesLineCount) return
-    const time = Math.max(0, Math.min(1, Number(animation.currentTime ?? 0) / duration))
-    const sample = sampleAt(time)
-    textNode.style.width = `${rounded(wrapWidthAt(sample, time, wrapPlan))}px`
-  }
-  if (changesLineCount) paintText()
   const reveal = bubble.animate(revealFrames(phase, SEND_REVEAL_OFFSET),
     { duration, easing: 'linear', fill: 'both' })
   reveal.pause?.()
   reveal.currentTime = 0
-  const textMotion = compositor ? label.animate(counterScaleFrames(sampleAt, target),
-    { duration, easing: 'linear', fill: 'both' }) : undefined
-  textMotion?.pause?.()
-  if (textMotion !== undefined) textMotion.currentTime = 0
+  const textMotion = label.animate(counterScaleFrames(sampleAt, target),
+    { duration, easing: 'linear', fill: 'both' })
+  textMotion.pause?.()
+  textMotion.currentTime = 0
+  const wrapMotion = changesLineCount && textNode !== null && wrapPlan !== undefined
+    ? textNode.animate(wrapFrames(sampleAt, wrapPlan, duration),
+      { duration, easing: 'linear', fill: 'both' }) : undefined
+  wrapMotion?.pause?.()
+  if (wrapMotion !== undefined) wrapMotion.currentTime = 0
   let flightFrame: number | undefined
-  let lastFrameAt: number | undefined
-  let visibleTime = 0
-  let finishPending = false
-  let wrapFade: Animation | undefined
-  let textHeight = changesLineCount ? textNode?.getBoundingClientRect().height ?? 0 : 0
-  const wrapObserver = changesLineCount && textNode !== null && typeof ResizeObserver !== 'undefined'
-    ? new ResizeObserver(() => {
-      const nextHeight = textNode.getBoundingClientRect().height
-      if (active && nextHeight > textHeight + 1) {
-        wrapFade?.cancel()
-        wrapFade = textNode.animate([{ opacity: 0.55 }, { opacity: 1 }],
-          { duration: WRAP_FADE_MS, easing: 'linear' })
-      }
-      textHeight = nextHeight
-    })
-    : undefined
-  if (textNode !== null) wrapObserver?.observe(textNode)
   const motion: FunnelMotion = {
-    target: bubble, duration, ghost, label,
+    target: bubble, duration, layer, ghost, label,
     animation, reveal,
     stop() {
       if (!active) return
@@ -534,74 +519,65 @@ function startMotion(
       animation.cancel()
       if (flightFrame !== undefined) cancelAnimationFrame(flightFrame)
       reveal.cancel()
-      textMotion?.cancel()
-      wrapObserver?.disconnect()
-      wrapFade?.cancel()
-      ghost.remove()
+      textMotion.cancel()
+      wrapMotion?.cancel()
+      layer.remove()
       onDone(motion)
     },
-    retarget(next, progress) {
+    retarget(next) {
       if (!active || !next.isConnected) return undefined
       // A paused transform animation can report the ghost's untransformed
       // landing box before its first composite. Use the same sampled geometry
       // that paints the capsule, then account for scroll movement of its flow.
       // Reading its box here made an early echo-to-user handoff jump to the
       // right edge before the first visible frame.
+      const visibleTime = Math.max(0, Math.min(duration, Number(animation.currentTime ?? 0)))
       const sampled = sampleAt(visibleTime / duration)
       const currentAnchor = anchor.getBoundingClientRect()
-      const visual = compositor ? {
+      const visual = {
         width: sampled.width,
         height: sampled.height,
         right: sampled.x + sampled.width + currentAnchor.left - anchorRect.left,
         top: sampled.y + currentAnchor.top - anchorRect.top,
-      } : ghost.getBoundingClientRect()
-      const seen = compositor ? visibleTime / duration
-        : phaseAtWidth(sampleAt, visual.width, progress)
+      }
+      const seen = visibleTime / duration
       const remaining = Math.max(1, duration * (1 - seen))
       const handoffPhase = phase + (1 - phase) * seen
       active = false
       animation.cancel()
       if (flightFrame !== undefined) cancelAnimationFrame(flightFrame)
       reveal.cancel()
-      textMotion?.cancel()
-      wrapObserver?.disconnect()
-      wrapFade?.cancel()
+      textMotion.cancel()
+      wrapMotion?.cancel()
       onDone(motion)
       const nextRow = next.closest<HTMLElement>(ROW_SELECTOR) ?? row
       const replacement = startMotion(next, nextRow, onDone, {
-        ghost, label,
+        layer, ghost, label,
         width: visual.width,
         height: visual.height,
         right: visual.right, top: visual.top,
         ms: remaining, phase: handoffPhase,
-      }, ensureFlowPosition)
+      }, ensureScrollPosition)
       if (replacement === undefined) {
-        ghost.remove()
+        layer.remove()
       }
       return replacement
     },
   }
-  const advance = (now: number): void => {
+  const play = (): void => {
     flightFrame = undefined
     if (!active) return
-    if (finishPending) {
-      motion.stop()
-      return
+    const startTime = document.timeline?.currentTime
+    for (const effect of [animation, reveal, textMotion, wrapMotion]) {
+      if (effect === undefined) continue
+      effect.play()
+      if (typeof startTime === 'number') effect.startTime = startTime
     }
-    // WAAPI's wall clock keeps moving while a 40k-node Host commit blocks the
-    // renderer. Scrub only by time the user could have seen, so the first
-    // painted frame is the composer and a long task cannot skip the flight.
-    if (lastFrameAt !== undefined) visibleTime = Math.min(duration,
-      visibleTime + Math.min(20, Math.max(0, now - lastFrameAt)))
-    lastFrameAt = now
-    animation.currentTime = visibleTime
-    reveal.currentTime = visibleTime
-    if (textMotion !== undefined) textMotion.currentTime = visibleTime
-    paintText()
-    if (visibleTime >= duration) finishPending = true
-    flightFrame = requestAnimationFrame(advance)
   }
-  flightFrame = requestAnimationFrame(advance)
+  animation.addEventListener('finish', () => motion.stop(), { once: true })
+  flightFrame = requestAnimationFrame(() => {
+    if (active) flightFrame = requestAnimationFrame(play)
+  })
   return motion
 }
 
@@ -612,9 +588,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   const motions = new Set<FunnelMotion>()
   const echoes = new WeakMap<HTMLElement, PendingEcho[]>()
   const flows = new WeakSet<HTMLElement>()
-  const positionedFlows = new Map<HTMLElement, string>()
-  const raisedScrolls = new Map<HTMLElement, { position: string; zIndex: string; count: number }>()
-  const motionScrolls = new Map<FunnelMotion, HTMLElement>()
+  const positionedScrolls = new Map<HTMLElement, string>()
   let submittedAt = 0
   let submittedOrigin: DOMRect | undefined
   let submittedRadius: number | undefined
@@ -639,45 +613,22 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   const register = (motion: FunnelMotion | undefined, echo?: PendingEcho): void => {
     if (motion === undefined) return
     motions.add(motion)
-    const scroll = motion.ghost.closest<HTMLElement>('[data-conversation-scroll]')
-    if (scroll !== null) {
-      let raised = raisedScrolls.get(scroll)
-      if (raised === undefined) {
-        raised = { position: scroll.style.position, zIndex: scroll.style.zIndex, count: 0 }
-        raisedScrolls.set(scroll, raised)
-        // The ghost is inside this scroll pane. Its own z-index cannot cross
-        // the pane's stacking context to paint above the composer.
-        if (getComputedStyle(scroll).position === 'static') scroll.style.position = 'relative'
-        scroll.style.zIndex = '1001'
-      }
-      raised.count++
-      motionScrolls.set(motion, scroll)
-    }
     if (echo !== undefined) echo.motion = motion
   }
   const done = (motion: FunnelMotion): void => {
     motions.delete(motion)
-    const scroll = motionScrolls.get(motion)
-    if (scroll === undefined) return
-    motionScrolls.delete(motion)
-    const raised = raisedScrolls.get(scroll)
-    if (raised === undefined || --raised.count > 0) return
-    scroll.style.position = raised.position
-    scroll.style.zIndex = raised.zIndex
-    raisedScrolls.delete(scroll)
   }
-  const ensureFlowPosition = (flow: HTMLElement): void => {
-    const position = getComputedStyle(flow).position
-    if ((position !== '' && position !== 'static') || positionedFlows.has(flow)) return
-    positionedFlows.set(flow, flow.style.position)
-    flow.style.position = 'relative'
+  const ensureScrollPosition = (flow: HTMLElement): void => {
+    const scroll = flow.closest<HTMLElement>('[data-conversation-scroll]')
+    if (scroll === null) return
+    const position = getComputedStyle(scroll).position
+    if ((position !== '' && position !== 'static') || positionedScrolls.has(scroll)) return
+    positionedScrolls.set(scroll, scroll.style.position)
+    scroll.style.position = 'relative'
   }
-  // Position the Host flow when the conversation mounts, while the browser is
-  // otherwise idle. Doing this during the first send invalidates a long
-  // transcript's layout at the exact moment the bubble starts flying.
   for (const flow of document.querySelectorAll<HTMLElement>('[data-conversation-scroll] [data-chat-flow]')) {
     flows.add(flow)
-    ensureFlowPosition(flow)
+    ensureScrollPosition(flow)
   }
   const sampleComposerDrop = (): void => {
     composerDropFrame = undefined
@@ -745,6 +696,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     for (const record of records) {
       for (const node of record.addedNodes) {
         if (!(node instanceof HTMLElement)) continue
+        if (node.closest('[data-smooth-send-layer]') !== null) continue
         if (node.matches('[data-chat-flow]')) newFlows.add(node)
         for (const flow of node.querySelectorAll<HTMLElement>('[data-chat-flow]')) newFlows.add(flow)
         for (const row of rowsAdded(node)) rows.add(row)
@@ -768,7 +720,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     for (const flow of newFlows) {
       if (flow.closest('[data-conversation-scroll]') === null) continue
       flows.add(flow)
-      ensureFlowPosition(flow)
+      ensureScrollPosition(flow)
     }
 
     for (const row of rows) {
@@ -784,7 +736,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         queue.push(echo)
         echoes.set(flow, queue)
         if (bubble !== undefined && allowed()) register(startMotion(bubble, row, done,
-          undefined, ensureFlowPosition,
+          undefined, ensureScrollPosition,
           Date.now() - submittedAt < 1000 ? submittedOrigin : undefined,
           Date.now() - submittedAt < 1000 ? submittedRadius : undefined), echo)
         continue
@@ -796,18 +748,17 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         const echo = queue.splice(index, 1)[0]
         if (queue.length === 0) echoes.delete(flow)
         if (echo !== undefined && bubble !== undefined && echo.motion !== undefined && allowed()) {
-          // A send can block the renderer while the Host commits its row. Wall
-          // time then outruns the frames the user actually saw, so retargeting
-          // from Date.now() flashes the native bubble before the capsule lands.
+          // The native timeline includes the initial paint barrier and stays in
+          // sync with compositor playback even while the Host commits a row.
           const phase = Math.max(0, Math.min(1,
             Number(echo.motion.animation.currentTime ?? 0) / echo.motion.duration))
-          if (phase < 1) register(echo.motion.retarget(bubble, phase))
+          if (phase < 1) register(echo.motion.retarget(bubble))
           else echo.motion.stop()
         }
         continue
       }
       if (bubble !== undefined && flows.has(flow) && Date.now() - submittedAt < 1000 && allowed()) {
-        register(startMotion(bubble, row, done, undefined, ensureFlowPosition,
+        register(startMotion(bubble, row, done, undefined, ensureScrollPosition,
           submittedOrigin, submittedRadius))
       }
     }
@@ -828,13 +779,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     document.removeEventListener('pointerdown', onSendGesture, true)
     stopComposerDrop()
     for (const motion of [...motions]) motion.stop()
-    for (const [scroll, raised] of raisedScrolls) {
-      scroll.style.position = raised.position
-      scroll.style.zIndex = raised.zIndex
-    }
-    raisedScrolls.clear()
-    motionScrolls.clear()
-    for (const [flow, position] of positionedFlows) flow.style.position = position
-    positionedFlows.clear()
+    for (const [scroll, position] of positionedScrolls) scroll.style.position = position
+    positionedScrolls.clear()
   }
 }

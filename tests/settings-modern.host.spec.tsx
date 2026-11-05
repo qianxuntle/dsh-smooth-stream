@@ -11,9 +11,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler, ConnectionRpcHandlerOptions } from '@deepseek-ai/dsh-client-connection'
 import { describe, expect, it } from 'vitest'
-import { apply, Config } from '../src/plugin.ts'
-import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../src/settings-api.ts'
-import { DEFAULT_STREAM_SETTINGS, STREAM_SETTINGS_NS } from '../src/settings.ts'
+import { apply, Config } from '../components/smooth-stream/src/plugin.ts'
+import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../components/smooth-stream/src/settings-api.ts'
+import { DEFAULT_STREAM_SETTINGS, STREAM_SETTINGS_NS } from '../components/smooth-stream/src/settings.ts'
 
 interface UpdateCall {
   ns: string

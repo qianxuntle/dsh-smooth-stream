@@ -250,6 +250,24 @@
     visibility 0s var(--ds-transition-duration, 0.2s);
 }
 
+@supports (transition-behavior: allow-discrete) {
+  .disclosureContent {
+    content-visibility: visible;
+    transition:
+      grid-template-rows var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)),
+      visibility 0s,
+      content-visibility var(--ds-transition-duration, 0.2s) allow-discrete;
+  }
+
+  .disclosureContent[data-collapsed] {
+    content-visibility: hidden;
+    transition:
+      grid-template-rows var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)),
+      visibility 0s var(--ds-transition-duration, 0.2s),
+      content-visibility var(--ds-transition-duration, 0.2s) allow-discrete;
+  }
+}
+
 .disclosureContent[data-collapsed] > * {
   padding-top: 0 !important;
   padding-bottom: 0 !important;

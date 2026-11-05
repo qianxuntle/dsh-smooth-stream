@@ -22,7 +22,7 @@ const readFlag = (name, fallback) => {
   return index === -1 ? fallback : args[index + 1]
 }
 
-const bundlePath = readFlag('--bundle', join(root, 'lib/client.js'))
+const bundlePath = readFlag('--bundle', join(root, 'components/smooth-stream/lib/client.js'))
 const harnessRoot = readFlag(
   '--harness',
   process.env.DSH_HARNESS_ROOT

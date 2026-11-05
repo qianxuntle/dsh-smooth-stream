@@ -25,12 +25,12 @@
  */
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { FollowHost } from '../src/client/FollowHost.tsx'
-import { useSmoothStreamContent } from '../src/client/useSmoothStreamContent.ts'
-import { useFpsGuard } from '../src/client/useFpsGuard.ts'
-import { useLogarithmicFade, fadeHotPathStats, resetFadeHotPathStats } from '../src/client/useLogarithmicFade.ts'
-import { notifyFollowCommit } from '../src/client/teleprompterGlide.ts'
-import { revealTailBoundary } from '../src/client/revealTail.ts'
+import { FollowHost } from '../components/smooth-stream/src/client/FollowHost.tsx'
+import { useSmoothStreamContent } from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
+import { useFpsGuard } from '../components/smooth-stream/src/client/useFpsGuard.ts'
+import { useLogarithmicFade, fadeHotPathStats, resetFadeHotPathStats } from '../components/smooth-stream/src/client/useLogarithmicFade.ts'
+import { notifyFollowCommit } from '../components/smooth-stream/src/client/teleprompterGlide.ts'
+import { revealTailBoundary } from '../components/smooth-stream/src/client/revealTail.ts'
 import './perf-think.module.css'
 
 /** Sentence-shaped prose so wrapping behaviour matches real reasoning text. */

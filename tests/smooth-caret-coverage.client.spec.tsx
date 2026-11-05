@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   CONTENTEDITABLE_SELECTORS, INPUT_SELECTOR, fieldOf, isSupportedField,
-} from '../src/client/smoothCursorFields.ts'
+} from '../components/smooth-cursor/src/client/smoothCursorFields.ts'
 
 /**
  * Coverage the merged caret inherited from the smooth-cursor-global plugin: it is

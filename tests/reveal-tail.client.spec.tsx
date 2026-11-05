@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { REVEAL_TAIL_WINDOW_CHARS, revealTailBoundary, splitRevealTail } from '../src/client/revealTail.ts'
+import { REVEAL_TAIL_WINDOW_CHARS, revealTailBoundary, splitRevealTail } from '../components/smooth-stream/src/client/revealTail.ts'
 
 const paragraph = (count: number, size = 40): string => Array.from(
   { length: count },

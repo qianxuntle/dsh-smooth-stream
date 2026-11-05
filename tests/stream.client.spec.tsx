@@ -1,4 +1,4 @@
-import { resolveStreamSettings } from '../src/settings-bridge.ts'
+import { resolveStreamSettings } from '../components/smooth-stream/src/settings-bridge.ts'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { Context } from '@deepseek-ai/cordis'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-runtime/client'
@@ -15,7 +15,7 @@ import {
   type FunctionComponent,
 } from 'react'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
+import { TypewriterAssistantNodeView } from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.tsx'
 import {
   computeFollowRevealScale,
   computeFollowReserve,
@@ -28,7 +28,7 @@ import {
   FOLLOW_RESERVE_MIN_PX,
   FollowRevealPhaseTracker,
   useConversationFollow,
-} from '../src/client/teleprompterGlide.ts'
+} from '../components/smooth-stream/src/client/teleprompterGlide.ts'
 import {
   BACKLOG_CHAR_CEILING,
   BACKLOG_SECOND_CEILING,
@@ -38,17 +38,17 @@ import {
   computeQueueReveal,
   computeSettleDrain,
   useSmoothStreamContent,
-} from '../src/client/useSmoothStreamContent.ts'
-import { apply, inject } from '../src/client/index.ts'
-import { isFollowableChatNode, isGrowingChatNode, wrapFollowNodeView } from '../src/client/TypewriterToolNodeView.tsx'
-import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL } from '../src/config.ts'
-import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
-import { debugRuntime } from '../src/client/debugRuntime.ts'
-import { Config } from '../src/plugin.ts'
-import { useProgressiveDomText } from '../src/client/useProgressiveDomText.ts'
-import css from '../src/client/TypewriterAssistantNodeView.module.css'
-import entranceCss from '../src/client/AgentRowEntrance.module.css'
-import { chatZh } from '../src/client/locales.ts'
+} from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
+import { apply, inject } from '../components/smooth-stream/src/client/index.ts'
+import { isFollowableChatNode, isGrowingChatNode, wrapFollowNodeView } from '../components/smooth-stream/src/client/TypewriterToolNodeView.tsx'
+import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL } from '../components/smooth-stream/src/config.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING } from '../components/smooth-stream/src/settings.ts'
+import { debugRuntime } from '../components/smooth-stream/src/client/debugRuntime.ts'
+import { Config } from '../components/smooth-stream/src/plugin.ts'
+import { useProgressiveDomText } from '../components/smooth-stream/src/client/useProgressiveDomText.ts'
+import css from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.module.css'
+import entranceCss from '../components/smooth-stream/src/client/AgentRowEntrance.module.css'
+import { chatZh } from '../components/smooth-stream/src/client/locales.ts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -1020,7 +1020,7 @@ describe('assistant renderer', () => {
    * card's surface-token assertions.
    */
   describe('disclosure and flow-gap regressions', () => {
-    const styles = readFileSync(join(process.cwd(), 'src/client/TypewriterAssistantNodeView.module.css'), 'utf8')
+    const styles = readFileSync(join(process.cwd(), 'components/smooth-stream/src/client/TypewriterAssistantNodeView.module.css'), 'utf8')
 
     it('clips the animated disclosure track so a collapsed body adds no height', () => {
       // Without `overflow: hidden` the direct child of the 0fr grid track still

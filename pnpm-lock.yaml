@@ -7,6 +7,13 @@ settings:
 importers:
 
   .:
+    dependencies:
+      dsh-smooth-cursor:
+        specifier: file:components/smooth-cursor
+        version: file:components/smooth-cursor(@deepseek-ai/cordis@4.0.1)(@deepseek-ai/schemastery@3.18.1)
+      dsh-smooth-output:
+        specifier: file:components/smooth-stream
+        version: file:components/smooth-stream(@deepseek-ai/cordis@4.0.1)(@deepseek-ai/schemastery@3.18.1)
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 4.0.1
@@ -1387,6 +1394,18 @@ packages:
 
   dom-accessibility-api@0.5.16:
     resolution: {integrity: sha512-X7BJ2yElsnOJ30pZF4uIIDfBEVgF4XEBxL9Bxhy6dnrm5hkzqmsWHGTiHqRiITNhMyFLyAiWndIJP7Z1NTteDg==}
+
+  dsh-smooth-cursor@file:components/smooth-cursor:
+    resolution: {directory: components/smooth-cursor, type: directory}
+    peerDependencies:
+      '@deepseek-ai/cordis': ^4.0.1
+      '@deepseek-ai/schemastery': '*'
+
+  dsh-smooth-output@file:components/smooth-stream:
+    resolution: {directory: components/smooth-stream, type: directory}
+    peerDependencies:
+      '@deepseek-ai/cordis': ^4.0.1
+      '@deepseek-ai/schemastery': '*'
 
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
@@ -3357,6 +3376,16 @@ snapshots:
       dequal: 2.0.3
 
   dom-accessibility-api@0.5.16: {}
+
+  dsh-smooth-cursor@file:components/smooth-cursor(@deepseek-ai/cordis@4.0.1)(@deepseek-ai/schemastery@3.18.1):
+    dependencies:
+      '@deepseek-ai/cordis': 4.0.1(@deepseek-ai/cordis-plugin-include@1.0.6)(@deepseek-ai/cordis-plugin-loader@1.0.2)
+      '@deepseek-ai/schemastery': 3.18.1
+
+  dsh-smooth-output@file:components/smooth-stream(@deepseek-ai/cordis@4.0.1)(@deepseek-ai/schemastery@3.18.1):
+    dependencies:
+      '@deepseek-ai/cordis': 4.0.1(@deepseek-ai/cordis-plugin-include@1.0.6)(@deepseek-ai/cordis-plugin-loader@1.0.2)
+      '@deepseek-ai/schemastery': 3.18.1
 
   dts-resolver@3.0.0: {}
 

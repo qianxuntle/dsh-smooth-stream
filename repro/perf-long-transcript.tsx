@@ -52,9 +52,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Root } from 'react-dom/client'
-import { FollowHost } from '../src/client/FollowHost.tsx'
-import { notifyFollowCommit } from '../src/client/teleprompterGlide.ts'
-import { useSmoothStreamContent } from '../src/client/useSmoothStreamContent.ts'
+import { FollowHost } from '../components/smooth-stream/src/client/FollowHost.tsx'
+import { notifyFollowCommit } from '../components/smooth-stream/src/client/teleprompterGlide.ts'
+import { useSmoothStreamContent } from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
 import styles from './perf-long-transcript.module.css'
 
 /* ------------------------------------------------------------------ config */

@@ -23,6 +23,7 @@ export function installLongTranscriptContainment(): () => void {
   if (typeof document === 'undefined') return () => {}
 
   let flow: HTMLElement | null = null
+  let rowsRoot: HTMLElement | null = null
   let observer: MutationObserver | undefined
   let nearby: IntersectionObserver | undefined
   let pendingSync: number | undefined
@@ -68,8 +69,8 @@ export function installLongTranscriptContainment(): () => void {
   }
 
   const syncRows = (): void => {
-    if (flow === null) return
-    const rows = [...flow.children].filter((child): child is HTMLElement =>
+    if (flow === null || rowsRoot === null) return
+    const rows = [...rowsRoot.children].filter((child): child is HTMLElement =>
       child instanceof HTMLElement && child.hasAttribute('data-chat-turn'))
     const turns = [...new Set(rows.map(row => row.getAttribute('data-chat-turn')))]
     const liveTurns = new Set(turns.slice(-KEEP_LIVE_TURNS))
@@ -87,7 +88,7 @@ export function installLongTranscriptContainment(): () => void {
     const port = scroller?.getBoundingClientRect()
     incoming.forEach((row, index) => {
       const rect = rects[index]
-      const height = Math.ceil(rect?.height ?? 0)
+      const height = rowsRoot === flow ? Math.ceil(rect?.height ?? 0) : rect?.height ?? 0
       if (height === undefined || height <= 0) return
       const original: OriginalStyle = {
         contentVisibility: row.style.contentVisibility,
@@ -115,7 +116,8 @@ export function installLongTranscriptContainment(): () => void {
 
   const syncFlow = (): void => {
     const next = document.querySelector<HTMLElement>('[data-conversation-scroll] [data-chat-flow]')
-    if (next === flow) return
+    const nextRows = next?.querySelector<HTMLElement>(':scope > [data-slot="conversation.chat.flow"]') ?? next
+    if (next === flow && nextRows === rowsRoot) return
     if (pendingSync !== undefined) window.clearTimeout(pendingSync)
     pendingSync = undefined
     observer?.disconnect()
@@ -124,9 +126,10 @@ export function installLongTranscriptContainment(): () => void {
     nearby = undefined
     for (const row of [...styled.keys()]) restore(row)
     flow = next
+    rowsRoot = nextRows
     if (flow === null || typeof MutationObserver === 'undefined') return
     const scroller = flow.closest<HTMLElement>('[data-conversation-scroll]')
-    if (scroller !== null && typeof IntersectionObserver !== 'undefined') {
+    if (rowsRoot === flow && scroller !== null && typeof IntersectionObserver !== 'undefined') {
       nearby = new IntersectionObserver(entries => {
         for (const entry of entries) {
           const row = entry.target as HTMLElement
@@ -141,10 +144,12 @@ export function installLongTranscriptContainment(): () => void {
       if (pendingSync !== undefined) window.clearTimeout(pendingSync)
       pendingSync = window.setTimeout(() => {
         pendingSync = undefined
+        syncFlow()
         syncRows()
       }, ROW_SETTLE_MS)
     })
     observer.observe(flow, { childList: true })
+    if (rowsRoot !== null && rowsRoot !== flow) observer.observe(rowsRoot, { childList: true })
     syncRows()
   }
 
@@ -157,5 +162,6 @@ export function installLongTranscriptContainment(): () => void {
     nearby?.disconnect()
     for (const row of [...styled.keys()]) restore(row)
     flow = null
+    rowsRoot = null
   }
 }

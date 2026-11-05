@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { installSmoothInputCursor } from '../src/client/smoothInputCursor.ts'
-import * as geometry from '../src/client/smoothCursorGeometry.ts'
+import { installSmoothInputCursor } from '../components/smooth-cursor/src/client/smoothInputCursor.ts'
+import * as geometry from '../components/smooth-cursor/src/client/smoothCursorGeometry.ts'
 
 let dispose: (() => void) | undefined
 let frames: { id: number; callback: FrameRequestCallback }[] = []
@@ -96,8 +96,47 @@ function followCaret() {
 }
 
 function left(): number {
-  return Number.parseFloat(caret().style.left)
+  return Number.parseFloat(caret().style.translate)
 }
+
+function top(): number {
+  return Number.parseFloat(caret().style.translate.split(' ')[1]!)
+}
+
+describe('independent cursor options', () => {
+  it('owns and disposes only the cursor stylesheet', () => {
+    const unrelated = document.createElement('style')
+    unrelated.dataset.plugin = 'dsh-smooth-output'
+    document.head.appendChild(unrelated)
+    const existing = document.createElement('style')
+    existing.id = 'dsh-input-smooth'
+    existing.dataset.plugin = 'dsh-smooth-stream'
+    document.head.appendChild(existing)
+    dispose = installSmoothInputCursor({ durationMs: 120 })
+    expect(existing.dataset.plugin).toBe('dsh-smooth-cursor')
+    expect(existing.dataset.pluginCss).toBe('dsh-input-smooth')
+    expect(existing.textContent).toContain('translate 120ms')
+    dispose()
+    dispose = undefined
+    expect(document.getElementById('dsh-input-smooth')).toBeNull()
+    expect(unrelated.isConnected).toBe(true)
+    unrelated.remove()
+  })
+
+  it('can disable blinking without disabling the caret', () => {
+    vi.useFakeTimers()
+    place(300)
+    vi.spyOn(geometry, 'measurePosition').mockReturnValue({ x: 100, y: 300, width: 2, height: 20 })
+    dispose = installSmoothInputCursor({ durationMs: 0, blink: false })
+    composer().focus()
+    tick(0)
+    tick(16)
+    vi.advanceTimersByTime(3000)
+    expect(caret().classList.contains('dsh-hidden')).toBe(false)
+    expect(caret().classList.contains('dsh-smooth-blink')).toBe(false)
+    expect(document.getElementById('dsh-input-smooth')?.textContent).toContain('translate 0ms')
+  })
+})
 
 describe('CSS caret target transitions', () => {
   // jsdom does not render CSS transitions: these assertions cover target writes
@@ -110,7 +149,7 @@ describe('CSS caret target transitions', () => {
     expect(caret().style.transitionProperty).toBe('')
     const css = document.getElementById('dsh-input-smooth')!.textContent!
     const rule = css.match(/\.dsh-gcursor\s*\{([^}]+)\}/)![1]!
-    expect(rule).toMatch(/transition:\s*all 80ms(?:;|$)/)
+    expect(rule).toMatch(/transition:\s*translate 80ms(?:;|$)/)
   })
 
   it('redirects continuous same-line input to each latest target without JS interpolation', () => {
@@ -129,6 +168,7 @@ describe('CSS caret target transitions', () => {
     tick(24)
     const leftWrite = vi.spyOn(caret().style, 'left', 'set')
     const topWrite = vi.spyOn(caret().style, 'top', 'set')
+    const translateWrite = vi.spyOn(caret().style, 'translate', 'set')
     const transitionWrite = vi.spyOn(caret().style, 'transitionProperty', 'set')
     move(120, 'input')
     tick(32)
@@ -136,6 +176,7 @@ describe('CSS caret target transitions', () => {
     tick(40)
     expect(leftWrite).not.toHaveBeenCalled()
     expect(topWrite).not.toHaveBeenCalled()
+    expect(translateWrite).not.toHaveBeenCalled()
     expect(transitionWrite).not.toHaveBeenCalled()
     expect(caret().style.transitionProperty).toBe('')
   })
@@ -222,7 +263,7 @@ describe('CSS caret target transitions', () => {
     measure.mockReturnValue({ x: 100, y: 300 + delta, width: 2, height: 24 })
     move(100, 'input')
     tick(24)
-    expect(caret().style.top).toBe(`${300 + delta}px`)
+    expect(top()).toBe(300 + delta)
     // VS Code's `on` mode has no line-height threshold or typing-speed policy.
     expect(caret().style.transitionProperty).toBe('')
   })
@@ -233,7 +274,7 @@ describe('CSS caret target transitions', () => {
     move(120, 'input')
     tick(24)
     expect(left()).toBe(120)
-    expect(caret().style.top).toBe('309px')
+    expect(top()).toBe(309)
     expect(caret().style.transitionProperty).toBe('')
   })
 
@@ -243,7 +284,7 @@ describe('CSS caret target transitions', () => {
     composer().dispatchEvent(new Event('scroll'))
     tick(24)
     expect(left()).toBe(120)
-    expect(caret().style.top).toBe('280px')
+    expect(top()).toBe(280)
     expect(caret().style.transitionProperty).toBe('none')
   })
 
@@ -253,7 +294,7 @@ describe('CSS caret target transitions', () => {
     measure.mockReturnValue({ x: 110, y: 280, width: 2, height: 20 })
     tick(24)
     expect(left()).toBe(110)
-    expect(caret().style.top).toBe('280px')
+    expect(top()).toBe(280)
     expect(caret().style.transitionProperty).toBe('none')
   })
 
@@ -264,7 +305,7 @@ describe('CSS caret target transitions', () => {
     else window.dispatchEvent(new Event('resize'))
     tick(24)
     expect(left()).toBe(130)
-    expect(caret().style.top).toBe('320px')
+    expect(top()).toBe(320)
     expect(caret().style.transitionProperty).toBe('none')
   })
 
@@ -362,6 +403,26 @@ describe('progressive anchor positioning', () => {
     vi.stubGlobal('CSS', { supports: vi.fn(() => true) })
   }
 
+  it('avoids layout reads while an unchanged anchored caret follows, and still handles native scrolling', () => {
+    enableAnchors()
+    const { measure } = followCaret()
+    const field = composer()
+    const readTop = vi.spyOn(field, 'scrollTop', 'get')
+    const readLeft = vi.spyOn(field, 'scrollLeft', 'get')
+    const readBox = vi.spyOn(field, 'getBoundingClientRect')
+    measure.mockClear()
+    for (let frame = 1; frame <= 30; frame++) tick(frame * 8)
+    expect(readTop).not.toHaveBeenCalled()
+    expect(readLeft).not.toHaveBeenCalled()
+    expect(readBox).not.toHaveBeenCalled()
+    expect(measure).not.toHaveBeenCalled()
+    field.scrollTop = 10
+    field.dispatchEvent(new Event('scroll'))
+    tick(248)
+    expect(measure).toHaveBeenCalledOnce()
+    expect(caret().style.transitionProperty).toBe('none')
+  })
+
   it('preserves anchor names and priority through composition, restores on blur and disposal', () => {
     enableAnchors()
     composer().style.setProperty('anchor-name', '--existing, --other', 'important')
@@ -421,8 +482,8 @@ describe('progressive anchor positioning', () => {
   it('writes relative targets without double carrying browser-tracked motion', () => {
     enableAnchors()
     const { move, measure } = followCaret()
-    expect(caret().style.left).toBe('0px')
-    expect(caret().style.top).toBe('0px')
+    expect(left()).toBe(0)
+    expect(top()).toBe(0)
     place(345, 230)
     const fieldRead = vi.spyOn(composer(), 'getBoundingClientRect')
     tick(16)
@@ -433,7 +494,7 @@ describe('progressive anchor positioning', () => {
     tick(16)
     expect(left()).toBe(20)
     expect(caret().style.transitionProperty).toBe('')
-    expect(caret().style.top).toBe('0px')
+    expect(top()).toBe(0)
 
     // Browser anchors carry the whole field. A same-local-target measurement
     // must not rewrite the target or interrupt an in-progress CSS transition.
@@ -448,7 +509,7 @@ describe('progressive anchor positioning', () => {
     expect(topWrite).not.toHaveBeenCalled()
     expect(transitionWrite).not.toHaveBeenCalled()
     expect(left()).toBe(20)
-    expect(caret().style.top).toBe('0px')
+    expect(top()).toBe(0)
     expect(caret().style.transitionProperty).toBe('')
     expect(caret().style.transform).toBe('')
   })
@@ -794,7 +855,7 @@ describe('smooth input cursor', () => {
     expect(caret().classList.contains('dsh-hidden')).toBe(false)
     // Where the caret sits inside its composer is fixed while only the composer
     // moves, so that offset is the invariant the whole drop has to preserve.
-    const offsetInComposer = Number.parseFloat(caret().style.top) - 300
+    const offsetInComposer = top() - 300
 
     // The real drop is an element.animate() transform on the composer card: it
     // fires no input, key, selection or scroll event, no transitionend, and it
@@ -804,7 +865,7 @@ describe('smooth input cursor', () => {
     for (const step of [0, 60, 120, 180, 240, 300, 320, 330]) {
       place(300 + step)
       tick()
-      const absolute = Number.parseFloat(caret().style.top) + carriedY(caret())
+      const absolute = top() + carriedY(caret())
       expect(absolute).toBeCloseTo(300 + step + offsetInComposer, 1)
     }
   })
@@ -816,7 +877,7 @@ describe('smooth input cursor', () => {
     composer().focus()
     composer().dispatchEvent(new FocusEvent('focus', { bubbles: true }))
     tick(0)
-    const offset = Number.parseFloat(caret().style.top) + carriedY(caret()) - 300
+    const offset = top() + carriedY(caret()) - 300
     tick(501)
     expect(frames).toHaveLength(0)
 
@@ -829,7 +890,7 @@ describe('smooth input cursor', () => {
     vi.advanceTimersByTime(300)
     expect(frames.length).toBeGreaterThan(0)
     tick(550)
-    expect(Number.parseFloat(caret().style.top) + carriedY(caret()))
+    expect(top() + carriedY(caret()))
       .toBeCloseTo(380 + offset, 1)
     vi.useRealTimers()
   })

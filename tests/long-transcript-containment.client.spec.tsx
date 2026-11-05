@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { installLongTranscriptContainment } from '../src/client/longTranscriptContainment.ts'
+import { installLongTranscriptContainment } from '../components/smooth-stream/src/client/longTranscriptContainment.ts'
 
 let dispose: (() => void) | undefined
 
@@ -117,4 +117,83 @@ it('waits until the send flight has finished before measuring the previous turn'
   vi.advanceTimersByTime(1)
   expect(measure).toHaveBeenCalledOnce()
   expect(previous.style.contentVisibility).toBe('auto')
+})
+
+function makeSlottedFlow(count: number): { flow: HTMLElement, slot: HTMLElement } {
+  const flow = document.createElement('div')
+  flow.setAttribute('data-chat-flow', '')
+  const older = document.createElement('button')
+  flow.appendChild(older)
+  const slot = makeFlow(count)
+  slot.removeAttribute('data-chat-flow')
+  slot.setAttribute('data-slot', 'conversation.chat.flow')
+  slot.style.display = 'contents'
+  flow.appendChild(slot)
+  const port = document.createElement('div')
+  port.setAttribute('data-conversation-scroll', '')
+  port.appendChild(flow)
+  document.body.appendChild(port)
+  return { flow, slot }
+}
+
+it('contains Host slot rows without hiding their children or fixing their height', () => {
+  const { flow, slot } = makeSlottedFlow(16)
+  const row = slot.children[0] as HTMLElement
+  row.getBoundingClientRect = () => ({ height: 40.25 }) as DOMRect
+  const child = document.createElement('span')
+  child.textContent = 'searchable history'
+  row.appendChild(child)
+  const observe = vi.fn()
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor() { observe() }
+  })
+
+  dispose = installLongTranscriptContainment()
+  expect(row.style.contentVisibility).toBe('auto')
+  expect(row.style.containIntrinsicSize).toBe('auto 40.25px')
+  expect(row.style.height).toBe('')
+  expect(child.style.display).toBe('')
+  expect(observe).not.toHaveBeenCalled()
+  expect((slot.children[14] as HTMLElement).style.contentVisibility).toBe('')
+  expect((flow.children[0] as HTMLElement).style.contentVisibility).toBe('')
+  expect(slot.style.contentVisibility).toBe('')
+
+  dispose()
+  dispose = undefined
+  expect(row.style.contentVisibility).toBe('')
+  expect(row.style.containIntrinsicSize).toBe('')
+  expect(child.textContent).toBe('searchable history')
+})
+
+it('observes rows inserted inside the Host slot after the settle delay', async () => {
+  vi.useFakeTimers()
+  const { slot } = makeSlottedFlow(12)
+  dispose = installLongTranscriptContainment()
+  const previous = slot.children[10] as HTMLElement
+  const measure = vi.spyOn(previous, 'getBoundingClientRect')
+  const next = document.createElement('div')
+  next.setAttribute('data-chat-turn', '12')
+  slot.appendChild(next)
+  await Promise.resolve()
+  vi.advanceTimersByTime(749)
+  expect(measure).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(1)
+  expect(measure).toHaveBeenCalledOnce()
+  expect(previous.style.contentVisibility).toBe('auto')
+})
+
+it('restores a replaced slot and discovers its replacement without a flow remount', async () => {
+  vi.useFakeTimers()
+  const { slot } = makeSlottedFlow(16)
+  dispose = installLongTranscriptContainment()
+  const old = slot.children[0] as HTMLElement
+  const next = makeFlow(20)
+  next.removeAttribute('data-chat-flow')
+  next.setAttribute('data-slot', 'conversation.chat.flow')
+  slot.replaceWith(next)
+  await Promise.resolve()
+  vi.advanceTimersByTime(750)
+  expect(old.style.contentVisibility).toBe('')
+  expect((next.children[0] as HTMLElement).style.contentVisibility).toBe('auto')
+  expect((next.children[18] as HTMLElement).style.contentVisibility).toBe('')
 })

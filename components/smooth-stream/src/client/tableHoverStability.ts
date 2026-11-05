@@ -25,6 +25,8 @@ export function installTableHoverStability(): () => void {
 
   const style = document.getElementById(TABLE_HOVER_STABILITY_STYLE_ID) ?? document.createElement('style')
   style.id = TABLE_HOVER_STABILITY_STYLE_ID
+  style.dataset.plugin = 'dsh-smooth-output'
+  style.dataset.pluginCss = TABLE_HOVER_STABILITY_STYLE_ID
   if (!style.isConnected) document.head.appendChild(style)
 
   style.textContent = TABLE_HOVER_STABILITY_CSS

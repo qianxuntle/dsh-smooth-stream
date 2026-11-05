@@ -13,10 +13,10 @@ import { wrapFollowNodeView, type FollowWrapProps } from './TypewriterToolNodeVi
 import { SmoothStreamCard } from './SmoothStreamCard.tsx'
 import { SmoothStreamPluginsPage } from './SmoothStreamPluginsPage.tsx'
 // Fork features kept across the upstream merge (upstream has none of these).
-import { installSmoothInputCursor } from './smoothInputCursor.ts'
 import { installSmoothMessageSend } from './smoothMessageSend.ts'
 import { installTableHoverStability } from './tableHoverStability.ts'
 import { installLongTranscriptContainment } from './longTranscriptContainment.ts'
+import { installChatFlowStyleIsolation } from './chatFlowStyleIsolation.ts'
 
 // Exported so the offline verifier can render the built bundle exactly as the
 // two hosts do — the components are the only carriers of the switches, and the
@@ -44,7 +44,7 @@ type AssistantProps = ChatNodeViewProps<'assistant-step'>
 /**
  * Structural view of the slot registry for the 0.1.7 sidebar Plugins page.
  *
- * The page's `plugins.bundle.config` keyed slot is absent from the client typings this
+ * The page's `plugins.row.config` keyed slot is absent from the client typings this
  * package pins (`0.1.0-rc.6`), and one registration only ever needs `inject` and
  * `register`, so those two methods are named here rather than widening the whole
  * registry.
@@ -356,15 +356,15 @@ export function apply(ctx: ClientContext): void {
     // keyed slot filtered by the Host settings namespace (`key`).
     } as never, SmoothStreamCard))
     // 0.1.7 moved plugin configuration out of Settings into the sidebar's
-    // Plugins panel. The same controller feeds its bundle configuration.
+    // Plugins panel. The same controller feeds its component configuration.
     // On 0.1.5 the bundle slot is absent, leaving registration pending, and
     // this registration pending and keeps showing the card in Settings. The
     // registry is narrowed structurally because the pinned 0.1.5 client typings
     // do not declare that slot at all.
     const pageSlots = settingsCtx.slots as unknown as PluginsPageSlots
-    pageSlots.inject('plugins.bundle.config', () => pageSlots.register({
-      name: 'plugins.bundle.config',
-      key: 'dsh-smooth-stream',
+    pageSlots.inject('plugins.row.config', () => pageSlots.register({
+      name: 'plugins.row.config',
+      key: 'dsh-smooth-stream#smooth-stream',
       locale: SETTINGS_NS,
       inject: () => card.inject(),
     }, SmoothStreamPluginsPage))
@@ -513,11 +513,6 @@ export function apply(ctx: ClientContext): void {
     }
   })
 
-  // --- Fork-only features re-applied on top of the upstream implementation ---
-  // The smooth caret inside the composer and the sent-bubble animation read the
-  // live preferences through the same SettingsCell the renderer uses, so the
-  // global on/off switch and the motion preference keep governing them.
-  ctx.effect(installSmoothInputCursor, 'dsh-smooth-stream: smooth input cursor')
   ctx.effect(
     () => installSmoothMessageSend({
       enabled: () => settings.getSnapshot().enabled,
@@ -528,4 +523,5 @@ export function apply(ctx: ClientContext): void {
   )
   ctx.effect(installTableHoverStability, 'dsh-smooth-stream: stable table hover geometry')
   ctx.effect(installLongTranscriptContainment, 'dsh-smooth-stream: long transcript containment')
+  ctx.effect(installChatFlowStyleIsolation, 'dsh-smooth-output: chat flow style isolation')
 }

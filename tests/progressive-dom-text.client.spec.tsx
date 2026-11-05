@@ -2,7 +2,7 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { useProgressiveDomText } from '../src/client/useProgressiveDomText.ts'
+import { useProgressiveDomText } from '../components/smooth-stream/src/client/useProgressiveDomText.ts'
 
 function Probe({ enabled, text }: { enabled: boolean; text: string }) {
   const rootRef = useRef<HTMLDivElement>(null)

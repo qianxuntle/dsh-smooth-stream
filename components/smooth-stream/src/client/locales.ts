@@ -86,7 +86,7 @@ export type SmoothStreamLocaleKey =
 
 /** English copy. */
 export const en: Record<SmoothStreamLocaleKey, string> = {
-  title: 'Smooth stream',
+  title: 'Smooth output',
   description: 'How replies are revealed while they stream.',
   enabled: 'Enable smooth streaming',
   enabledHint: 'Let this plugin render and follow streaming replies. Turn off to use the built-in Harness renderer.',
@@ -193,7 +193,7 @@ export const en: Record<SmoothStreamLocaleKey, string> = {
 
 /** Simplified Chinese copy. */
 export const zh: Record<SmoothStreamLocaleKey, string> = {
-  title: '丝滑流式',
+  title: '平滑输出',
   description: '回复在流式输出时如何逐字展现。',
   enabled: '启用丝滑流式渲染',
   enabledHint: '由本插件渲染并跟随流式回复；关闭后使用 Harness 内置渲染。',

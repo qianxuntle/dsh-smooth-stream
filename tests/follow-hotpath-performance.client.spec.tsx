@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { countUserRows, measureReadingAnchor } from '../src/client/teleprompterGlide.ts'
+import { countUserRows, measureReadingAnchor } from '../components/smooth-stream/src/client/teleprompterGlide.ts'
 
 function row(kind?: string, top = 100): HTMLElement {
   const element = document.createElement('div')

@@ -13,10 +13,10 @@
 import { Profiler, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
-import { FrameCoordinator } from '../src/client/FrameCoordinator.ts'
-import { useFpsGuard } from '../src/client/useFpsGuard.ts'
-import { useSmoothStreamContent } from '../src/client/useSmoothStreamContent.ts'
-import { useLogarithmicFade } from '../src/client/useLogarithmicFade.ts'
+import { FrameCoordinator } from '../components/smooth-stream/src/client/FrameCoordinator.ts'
+import { useFpsGuard } from '../components/smooth-stream/src/client/useFpsGuard.ts'
+import { useSmoothStreamContent } from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
+import { useLogarithmicFade } from '../components/smooth-stream/src/client/useLogarithmicFade.ts'
 
 const SENTENCE = '深度探索这个问题需要从多个角度分析,首先我们要理解核心机制的运作原理,然后逐步推导出在高速输出场景下的边界条件与稳定性约束。'
 const MARKDOWN_BLOCK = [

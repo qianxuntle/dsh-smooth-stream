@@ -1,5 +1,5 @@
 import { INPUT_SELECTOR, fieldOf, isSupportedField, type CursorField } from './smoothCursorFields.ts'
-import { measurePosition } from './smoothCursorGeometry.ts'
+import { disposeCursorGeometry, measurePosition } from './smoothCursorGeometry.ts'
 
 /*---------------------------------------------------------------------------------------------
  * Cursor transition and smooth-blink CSS adapted from Microsoft VS Code.
@@ -18,7 +18,7 @@ import { measurePosition } from './smoothCursorGeometry.ts'
  *
  * Reference: microsoft/vscode, src/vs/editor/browser/viewParts/viewCursors/
  * viewCursors.css (MIT, Copyright (c) Microsoft Corporation).
- * Reuse upstream's `transition: all 80ms` and pause/resume convention (`none`
+ * Reuse upstream's 80ms easing and pause/resume convention (`none`
  * versus clearing the inline override), including ordinary cross-line moves.
  * Only overlay lifecycle, container scrolling/layout and native IME need DSH
  * adaptation; there is no additional typing-speed or line-distance policy.
@@ -64,7 +64,7 @@ const CSS = [
   '[data-composer-card] textarea:focus::placeholder,[data-question-key] input[type=text]:focus::placeholder{opacity:.4}',
   // 3) Upstream smooth movement and blinking, with plugin-scoped names. Native
   //    visibility/IME handoff must hide immediately, not fade a second caret.
-  `.${CURSOR_CLASS}{position:fixed;pointer-events:none;z-index:2147483647;width:2px;height:1.2em;background:var(--dsw-alias-brand-primary,#4f6ef7);border-radius:1px;opacity:${CURSOR_OPACITY};transition:all ${CARET_TRANSITION_MS}ms}`,
+  `.${CURSOR_CLASS}{position:fixed;left:0;top:0;pointer-events:none;z-index:2147483647;width:2px;height:1.2em;background:var(--dsw-alias-brand-primary,#4f6ef7);border-radius:1px;opacity:${CURSOR_OPACITY};will-change:translate;transition:translate ${CARET_TRANSITION_MS}ms}`,
   `.${CURSOR_CLASS}.dsh-hidden{opacity:0!important;transition:none!important}`,
   `.${CURSOR_CLASS}.dsh-moving{animation:none;opacity:${CURSOR_OPACITY}}`,
   `.${CURSOR_CLASS}.dsh-smooth-blink{animation:dsh-cursor-smooth .5s ease-in-out 0s 20 alternate}`,
@@ -72,15 +72,21 @@ const CSS = [
   '@media (prefers-reduced-motion:reduce){.dsh-gcursor{animation:none!important;transition:none!important}}',
 ].join('\n')
 
-export function installSmoothInputCursor(): () => void {
+export interface SmoothCursorOptions {
+  durationMs?: number
+  blink?: boolean
+}
+
+export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () => void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
   const runtimeWindow = window as RuntimeWindow
   if (runtimeWindow[RUNTIME_KEY]) return () => {}
   const style = document.getElementById(STYLE_ID) ?? document.createElement('style')
   style.id = STYLE_ID
-  style.dataset.plugin = 'dsh-smooth-stream'
+  style.dataset.plugin = 'dsh-smooth-cursor'
   style.dataset.pluginCss = STYLE_ID
-  style.textContent = CSS
+  const duration = options.durationMs ?? CARET_TRANSITION_MS
+  style.textContent = CSS.replace(`translate ${CARET_TRANSITION_MS}ms`, `translate ${duration}ms`)
   if (!style.isConnected) document.head.appendChild(style)
 
   const anchorSupported = !!window.CSS?.supports?.('anchor-name', '--dsh-caret-probe')
@@ -173,8 +179,7 @@ export function installSmoothInputCursor(): () => void {
     // Unlike a JS chase loop, CSS interrupted transitions start at the currently
     // painted position, including when another input arrives before 80ms elapses.
     cursor.style.transitionProperty = animate ? '' : 'none'
-    cursor.style.left = `${geometry.x}px`
-    cursor.style.top = `${geometry.y}px`
+    cursor.style.translate = `${geometry.x}px ${geometry.y}px`
     cursor.style.width = `${geometry.width}px`
     cursor.style.height = `${geometry.height}px`
   }
@@ -192,7 +197,7 @@ export function installSmoothInputCursor(): () => void {
 
   /** Restore the upstream smooth blink after typing/navigation has stopped. */
   const queueBlinking = (): void => {
-    if (reducedMotion) return
+    if (reducedMotion || options.blink === false) return
     stopBlinking()
     cursor?.classList.add('dsh-moving')
     blinkTimer = setTimeout(() => {
@@ -212,15 +217,18 @@ export function installSmoothInputCursor(): () => void {
 
   // No CE text traversal: node identity matters even at equal offsets. Pending
   // mutation records are drained synchronously before deciding whether to read.
-  const changed = (field: CursorField): boolean => {
+  const changed = (field: CursorField, checkScroll = false): boolean => {
     if (mutations?.takeRecords().length) revision++
     let next: unknown[]
     if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
-      next = [field.value, field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollLeft, field.scrollTop]
+      next = [field.value, field.selectionStart, field.selectionEnd, field.selectionDirection]
     } else {
       const selection = window.getSelection()
-      next = [revision, selection?.anchorNode, selection?.anchorOffset, selection?.focusNode, selection?.focusOffset, selection?.isCollapsed, field.scrollLeft, field.scrollTop]
+      next = [revision, selection?.anchorNode, selection?.anchorOffset, selection?.focusNode, selection?.focusOffset, selection?.isCollapsed]
     }
+    const contentChanged = next.length + 2 !== snapshot.length || next.some((value, index) => value !== snapshot[index])
+    const readScroll = !anchorSupported || dirty || checkScroll || contentChanged
+    next.push(readScroll ? field.scrollLeft : snapshot[next.length], readScroll ? field.scrollTop : snapshot[next.length + 1])
     const differs = next.length !== snapshot.length || next.some((value, index) => value !== snapshot[index])
     snapshot = next
     return differs
@@ -455,7 +463,7 @@ export function installSmoothInputCursor(): () => void {
     if (!activeField && focused && !composingField) activateField(focused)
     const field = activeField
     if (!field || frame) return
-    if (changed(field)) scheduleUpdate()
+    if (changed(field, true)) scheduleUpdate()
     else if (!anchorSupported && lastBox) {
       const box = field.getBoundingClientRect()
       if (box.left !== lastBox.left || box.top !== lastBox.top || box.width !== lastBox.width || box.height !== lastBox.height) scheduleUpdate()
@@ -480,6 +488,7 @@ export function installSmoothInputCursor(): () => void {
       stopBlinking()
       cursor?.remove()
       carrier?.remove()
+      disposeCursorGeometry(document)
       style.remove()
       if (runtimeWindow[RUNTIME_KEY] === runtime) delete runtimeWindow[RUNTIME_KEY]
     },

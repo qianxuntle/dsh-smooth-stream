@@ -5,10 +5,10 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createRoot } from 'react-dom/client'
-import { FollowHost } from '../src/client/FollowHost.tsx'
-import { useSmoothStreamContent } from '../src/client/useSmoothStreamContent.ts'
-import { useFpsGuard } from '../src/client/useFpsGuard.ts'
-import { notifyFollowCommit } from '../src/client/teleprompterGlide.ts'
+import { FollowHost } from '../components/smooth-stream/src/client/FollowHost.tsx'
+import { useSmoothStreamContent } from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
+import { useFpsGuard } from '../components/smooth-stream/src/client/useFpsGuard.ts'
+import { notifyFollowCommit } from '../components/smooth-stream/src/client/teleprompterGlide.ts'
 import { FadeDemo } from './FadeDemo.tsx'
 
 /* ---------------- host ChatView scroll contract (verbatim port) ---------- */

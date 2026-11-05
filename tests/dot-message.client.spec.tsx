@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { installSmoothMessageSend } from '../src/client/smoothMessageSend.ts'
+import { installSmoothMessageSend } from '../components/smooth-stream/src/client/smoothMessageSend.ts'
+import { createSendFlight } from '../components/smooth-stream/src/client/sendFlightGeometry.ts'
 
 type Frame = { left?: string; top?: string; width?: string; height?: string; borderRadius?: string;
   clipPath?: string;
@@ -25,11 +26,12 @@ function scene(): {
   const flow = document.querySelector<HTMLElement>('[data-chat-flow]')!
   flow.getBoundingClientRect = () => box(700, 70, 100)
   Element.prototype.animate = function (frames, options): Animation {
-    const animation = {
+    const animation = Object.assign(new EventTarget(), {
       currentTime: 0,
+      play: vi.fn(),
+      pause: vi.fn(),
       cancel() { cancellations += 1 },
-      addEventListener() {},
-    } as unknown as Animation
+    }) as unknown as Animation
     calls.push({ element: this, options: options as KeyframeAnimationOptions,
       frames: frames as Frame[], animation })
     return animation
@@ -63,7 +65,27 @@ function visual(): HTMLElement {
 }
 
 function visualFrames(): Frame[] {
-  return calls.find(call => call.element === visual())?.frames ?? []
+  const ghost = visual()
+  const frames = calls.find(call => call.element === ghost)?.frames ?? []
+  return paintedFrames(ghost, frames)
+}
+
+function paintedFrames(ghost: HTMLElement, frames: Frame[]): Frame[] {
+  const pixels = (value: number): string => `${Math.round(value * 100) / 100}px`
+  return frames.map(frame => {
+    const match = frame.transform?.match(/translate3d\(([-.\d]+)px, ([-.\d]+)px, 0\) scale\(([-.\d]+), ([-.\d]+)\)/)
+    if (match === undefined || match === null) return frame
+    const scaleX = Number(match[3])
+    const scaleY = Number(match[4])
+    return {
+      ...frame,
+      left: pixels(Number.parseFloat(ghost.style.left) + Number(match[1])),
+      top: pixels(Number.parseFloat(ghost.style.top) + Number(match[2])),
+      width: pixels(Number.parseFloat(ghost.style.width) * scaleX),
+      height: pixels(Number.parseFloat(ghost.style.height) * scaleY),
+      borderRadius: pixels(Number.parseFloat(frame.borderRadius!) * scaleX),
+    }
+  })
 }
 
 afterEach(() => {
@@ -78,12 +100,14 @@ afterEach(() => {
 })
 
 describe('native sent-bubble flight', () => {
-  it('positions the conversation flow before the first send and restores it on disposal', () => {
+  it('positions only the scroll overlay host before sending and restores it on disposal', () => {
     const rig = scene()
-    expect(rig.flow.style.position).toBe('relative')
+    const scroll = rig.flow.parentElement!
+    expect(scroll.style.position).toBe('relative')
+    expect(rig.flow.style.position).toBe('')
     dispose?.()
     dispose = undefined
-    expect(rig.flow.style.position).toBe('')
+    expect(scroll.style.position).toBe('')
   })
 
   it('drops the first centered composer into its bottom slot, then leaves later sends alone', async () => {
@@ -140,12 +164,12 @@ describe('native sent-bubble flight', () => {
     const ghost = visual()
     const label = ghost.querySelector<HTMLElement>('[data-smooth-funnel-label]')!
     const text = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')!
-    expect(calls.map(call => call.element)).toEqual([ghost, bubble])
+    expect(calls.map(call => call.element)).toEqual([ghost, bubble, label])
     expect(label.parentElement).toBe(ghost)
     expect(text.textContent).toBe('你好')
     expect(ghost.style.padding).toBe('0px')
-    expect(ghost.style.backgroundColor).toBe('')
-    expect(ghost.style.color).toBe('')
+    expect(ghost.style.backgroundColor).toBe(getComputedStyle(bubble).backgroundColor)
+    expect(ghost.style.color).toBe(getComputedStyle(bubble).color)
     const frames = visualFrames()
     expect(frames).toHaveLength(65)
     expect(frames[0]).toMatchObject({ left: '0px', top: '200px', width: '736px', height: '60px' })
@@ -159,7 +183,7 @@ describe('native sent-bubble flight', () => {
     expect(beforeReveal).toHaveLength(56)
     expect(beforeReveal.every(frame => frame.opacity === 1)).toBe(true)
     expect(frames.at(-1)?.opacity).toBe(0)
-    expect(frames.every(frame => frame.clipPath === undefined && frame.transform === undefined)).toBe(true)
+    expect(frames.every(frame => frame.clipPath === undefined && frame.transform !== undefined)).toBe(true)
     expect(calls[0]?.options).toMatchObject({ duration: 520, easing: 'linear' })
     expect(calls[1]?.frames).toMatchObject([{ opacity: 0, offset: 0 },
       { opacity: 0, offset: 0.86 }, { opacity: 1, offset: 1 }])
@@ -222,24 +246,32 @@ describe('native sent-bubble flight', () => {
     expect(text.style.width).toBe('736px')
     expect(text.style.transform).toBe('')
     expect(text.style.whiteSpace).toBe(getComputedStyle(echo.querySelector('.host_bubble')!).whiteSpace)
-    const startedAt = performance.now()
-    for (let index = 0; index <= 26; index += 1) nextFrame?.(startedAt + index * 20)
-    expect(text.style.width).toBe('200px')
+    const textAnimation = calls.find(call => call.element === text)!
+    expect(textAnimation.frames[0]?.width).toBe('736px')
+    expect(textAnimation.frames.at(-1)?.width).toBe('200px')
+    nextFrame?.(performance.now())
+    nextFrame?.(performance.now() + 8)
+    expect(textAnimation.animation.play).toHaveBeenCalledOnce()
     expect(visualFrames().at(-1)).toMatchObject({ width: '200px', height: '200px' })
   })
 
-  it('does not skip the flight when a long Host task blocks one frame', async () => {
+  it('paints the origin before native playback without scrubbing every rendered frame', async () => {
     let nextFrame: FrameRequestCallback | undefined
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    const request = vi.fn((callback: FrameRequestCallback) => {
       nextFrame = callback; return 1
     })
+    vi.stubGlobal('requestAnimationFrame', request)
     vi.stubGlobal('cancelAnimationFrame', vi.fn())
     const rig = scene()
     await rig.add('echo')
     const now = performance.now()
     nextFrame?.(now)
+    expect(calls[0]!.animation.play).not.toHaveBeenCalled()
     nextFrame?.(now + 250)
-    expect(calls[0]!.animation.currentTime).toBe(20)
+    expect(calls[0]!.animation.currentTime).toBe(0)
+    expect(calls[0]!.animation.play).toHaveBeenCalledOnce()
+    expect(calls[1]!.animation.play).toHaveBeenCalledOnce()
+    expect(request).toHaveBeenCalledTimes(2)
     expect(visual()).not.toBeNull()
   })
 
@@ -261,6 +293,46 @@ describe('native sent-bubble flight', () => {
     expect(measure).not.toHaveBeenCalled()
   })
 
+  it('keeps subpixel dimensions, circular corners and native text scale for long bubbles', async () => {
+    const rig = scene()
+    document.querySelector<HTMLElement>('[data-composer-card]')!.style.borderTopLeftRadius = '28px'
+    await rig.add('echo', '多行消息'.repeat(50), false, 477.36, 570)
+    const ghost = visual()
+    const label = ghost.querySelector('[data-smooth-funnel-label]')!
+    const boxFrames = calls.find(call => call.element === ghost)!.frames
+    const textFrames = calls.find(call => call.element === label)!.frames
+    for (const [index, frame] of boxFrames.entries()) {
+      const scales = frame.transform!.match(/scale\(([-.\d]+), ([-.\d]+)\)/)!
+      const textScales = textFrames[index]!.transform!.match(/scale\(([-.\d]+), ([-.\d]+)\)/)!
+      const horizontalScale = Number(scales[1])
+      const verticalScale = Number(scales[2])
+      const [horizontalRadius, verticalRadius] = frame.borderRadius!.split(' / ').map(Number.parseFloat)
+      expect(horizontalRadius! * horizontalScale).toBeLessThanOrEqual(24.001)
+      expect(verticalRadius! * verticalScale).toBeLessThanOrEqual(24.001)
+      expect(horizontalRadius! * horizontalScale).toBeCloseTo(verticalRadius! * verticalScale, 3)
+      expect(horizontalScale * Number(textScales[1])).toBeCloseTo(1, 5)
+      expect(verticalScale * Number(textScales[2])).toBeCloseTo(1, 5)
+      expect(frame.width).toBeUndefined()
+      expect(frame.height).toBeUndefined()
+      expect(frame.left).toBeUndefined()
+      expect(frame.top).toBeUndefined()
+    }
+    const firstScale = Number(boxFrames[0]!.transform!.match(/scale\(([-.\d]+)/)![1])
+    expect(firstScale * 477.36).toBeCloseTo(736, 3)
+  })
+
+  it('does not start a queued native animation after the component is disabled', async () => {
+    let queued: FrameRequestCallback | undefined
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { queued = callback; return 1 })
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    const rig = scene()
+    await rig.add('echo')
+    dispose?.()
+    queued?.(performance.now())
+    expect(calls.every(call => vi.mocked(call.animation.play).mock.calls.length === 0)).toBe(true)
+    expect(document.querySelector('[data-smooth-send-layer]')).toBeNull()
+  })
+
   it('keeps the composer origin when a one-line echo is replaced before its first painted frame', async () => {
     vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
     vi.stubGlobal('cancelAnimationFrame', vi.fn())
@@ -274,39 +346,77 @@ describe('native sent-bubble flight', () => {
     expect(retargetFrames[0]?.transform).toContain('translate3d(-500px, 180px, 0)')
   })
 
-  it('retargets the same capsule from its actual visible box when the durable row arrives', async () => {
+  it('retargets the same capsule from the native playback clock without restarting', async () => {
     const rig = scene()
     const echo = await rig.add('echo', '重新定位的消息')
     const ghost = visual()
-    ghost.getBoundingClientRect = () => box(500, 200, 180, 55)
+    const readGhost = vi.spyOn(ghost, 'getBoundingClientRect')
+    const sampled = createSendFlight(box(736, 70, 300, 60), box(60, 710, 120, 36), 736)(0.5)
     calls[0]!.animation.currentTime = 260
     echo.remove()
     await rig.add('user', '重新定位的消息')
     expect(visual()).toBe(ghost)
-    expect(calls).toHaveLength(4)
-    expect(calls[2]?.frames[0]).toMatchObject({ left: '130px', top: '80px', width: '500px', height: '55px' })
-    // The visible box is behind the mock clock's halfway point. Retarget from
-    // what was actually painted, so the native bubble cannot appear too early.
-    expect(Number(calls[2]?.options?.duration)).toBeGreaterThan(260)
-    expect(Number(calls[2]?.options?.duration)).toBeLessThan(520)
-    expect(calls[3]?.frames.find(frame => frame.opacity === 0 && frame.offset !== 0)?.offset)
-      .toBeGreaterThan(0.72)
+    expect(calls).toHaveLength(6)
+    const continuation = paintedFrames(ghost, calls[3]!.frames)[0]!
+    expect(Number.parseFloat(continuation.left!)).toBeCloseTo(sampled.x - 70, 1)
+    expect(Number.parseFloat(continuation.top!)).toBeCloseTo(sampled.y - 100, 1)
+    expect(Number.parseFloat(continuation.width!)).toBeCloseTo(sampled.width, 1)
+    expect(Number.parseFloat(continuation.height!)).toBeCloseTo(sampled.height, 1)
+    expect(calls[3]?.options?.duration).toBe(260)
+    expect(readGhost).not.toHaveBeenCalled()
+    expect(calls[4]?.frames.find(frame => frame.opacity === 0 && frame.offset !== 0)?.offset)
+      .toBeCloseTo(0.72)
     expect(ghost.querySelector('[data-smooth-funnel-text]')?.textContent).toBe('重新定位的消息')
   })
 
-  it('keeps the visual in the scrolling flow for an existing conversation', async () => {
+  it('keeps the visual scrolling outside the clipped transcript without raising the scroll pane', async () => {
     const rig = scene()
     document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect = () => box(736, 70, 210, 60)
     await rig.add('user', '较早的消息')
     const echo = await rig.add('echo', '新的消息')
-    expect(visual().parentElement).toBe(rig.flow)
+    const layer = visual().parentElement!
+    expect(layer.hasAttribute('data-smooth-send-layer')).toBe(true)
+    expect(layer.parentElement).toBe(rig.flow.parentElement)
+    expect(layer.style.overflow).toBe('visible')
+    expect(layer.style.contain).toBe('layout style')
+    expect(rig.flow.parentElement!.style.zIndex).toBe('')
     expect(visual().querySelector('[data-smooth-funnel-label]')).not.toBeNull()
-    expect(rig.flow.style.position).toBe('relative')
+    expect(rig.flow.style.position).toBe('')
     expect(visualFrames()[0]).toMatchObject({ left: '0px', top: '110px', width: '736px' })
     visual().getBoundingClientRect = () => box(500, 200, 180, 55)
     echo.remove()
     await rig.add('user', '新的消息')
     expect(document.querySelectorAll('[data-smooth-funnel-visual]')).toHaveLength(1)
+  })
+
+  it('preserves composer gutters and negative offsets instead of clamping the departure box', async () => {
+    const rig = scene()
+    document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect =
+      () => box(736, 54, 80, 98)
+    await rig.add('echo')
+    expect(visualFrames()[0]).toMatchObject({ left: '-16px', top: '-20px', width: '736px', height: '98px' })
+  })
+
+  it('anchors the overlay in scroll content coordinates including borders and horizontal scrolling', async () => {
+    const rig = scene()
+    const scroll = rig.flow.parentElement!
+    scroll.getBoundingClientRect = () => box(800, 20, 40, 600)
+    scroll.scrollTop = 4000
+    scroll.scrollLeft = 12
+    Object.defineProperty(scroll, 'clientTop', { configurable: true, value: 3 })
+    Object.defineProperty(scroll, 'clientLeft', { configurable: true, value: 2 })
+    await rig.add('echo')
+    expect(visual().parentElement!.style.left).toBe('60px')
+    expect(visual().parentElement!.style.top).toBe('4057px')
+  })
+
+  it('cleans all overlay layers and native effects when playback finishes', async () => {
+    const rig = scene()
+    await rig.add('echo')
+    calls[0]!.animation.dispatchEvent(new Event('finish'))
+    expect(document.querySelector('[data-smooth-send-layer]')).toBeNull()
+    expect(visual()).toBeNull()
+    expect(cancellations).toBe(3)
   })
 
   it('holds a wide target near its width while still narrowing a short target', async () => {
@@ -354,14 +464,14 @@ describe('native sent-bubble flight', () => {
     const message = '很长的消息'.repeat(60)
     const echo = await rig.add('echo', message, false, 260, 570)
     const ghost = visual()
-    ghost.getBoundingClientRect = () => box(400, 600, 300, 400)
     calls[0]!.animation.currentTime = 260
+    const sampled = createSendFlight(box(736, 70, 700, 98), box(260, 510, 120, 570), 736)(0.5)
     echo.remove()
     await rig.add('user', message, false, 477.36, 570)
-    const widths = (calls[2]?.frames ?? []).map(frame => Number.parseFloat(frame.width!))
-    expect(widths[0]).toBeCloseTo(400, 6)
-    expect(widths.at(-1)).toBeCloseTo(477.36, 6)
-    expect(Math.max(...widths)).toBeCloseTo(477.36, 6)
+    const widths = paintedFrames(ghost, calls[3]!.frames).map(frame => Number.parseFloat(frame.width!))
+    expect(widths[0]).toBeCloseTo(sampled.width, 1)
+    expect(widths.at(-1)).toBeCloseTo(477.36, 2)
+    expect(Math.max(...widths)).toBeCloseTo(477.36, 2)
     expect(widths.every((width, index) => index === 0 || width >= widths[index - 1]! - 0.01))
       .toBe(true)
   })
@@ -379,18 +489,18 @@ describe('native sent-bubble flight', () => {
   it('uses the same flight for steering during an active reply', async () => {
     const rig = scene()
     const echo = await rig.add('steering-echo', 'continue')
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(3)
     expect(visualFrames().at(-1)?.width).toBe('60px')
     visual().getBoundingClientRect = () => box(300, 400, 160, 40)
     echo.remove()
     await rig.add('steering', 'continue')
-    expect(calls).toHaveLength(4)
+    expect(calls).toHaveLength(6)
   })
 
   it('stops an abandoned local echo and its visual', async () => {
     const rig = scene()
     const echo = await rig.add('echo')
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(3)
     echo.remove()
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(cancellations).toBeGreaterThan(0)
@@ -438,11 +548,11 @@ describe('native sent-bubble flight', () => {
       subscribe: listener => { changed = listener; return () => { changed = undefined } },
     })
     await rig.add('echo', 'again')
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(3)
     active = false
     changed?.()
     expect(cancellations).toBeGreaterThan(0)
     await rig.add('echo', 'off')
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(3)
   })
 })

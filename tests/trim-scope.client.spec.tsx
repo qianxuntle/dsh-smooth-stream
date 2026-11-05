@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const css = readFileSync(
-  join(process.cwd(), 'src/client/TypewriterAssistantNodeView.module.css'),
+  join(process.cwd(), 'components/smooth-stream/src/client/TypewriterAssistantNodeView.module.css'),
   'utf8',
 )
 

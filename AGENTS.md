@@ -2,14 +2,14 @@
 
 ## Project Structure & Module Organization
 
-`src/` contains the TypeScript plugin. Host logic lives directly under `src/`; browser code, React components, hooks, locales, and CSS Modules live in `src/client/`. Keep the public entry points in `src/index.ts` and `src/client/index.ts` small. Tests in `tests/` distinguish browser and host behavior with names such as `stream.client.spec.tsx` and `settings.host.spec.tsx`.
+`src/index.ts` is the bundle-only entry. Independent output and cursor packages live in `components/smooth-stream/` and `components/smooth-cursor/`, each with Host logic in `src/`, browser code in `src/client/`, and its own `lib/` output. Keep component entry points small and do not import one component's implementation from the other. Shared Host helpers live in `shared/`. Tests in `tests/` distinguish browser and host behavior with names such as `stream.client.spec.tsx` and `settings.host.spec.tsx`.
 
 `benchmarks/` and `scripts/run-stream-benchmark.mjs` hold the stream benchmark. `repro/` is a standalone browser reproduction; `docs/` contains the site and media. `lib/` and `repro/bundle.js` are generated. Harness contracts are documented at `../deepseek-harness/docs/`; reference that sibling directory instead of duplicating its guidance or using an absolute path.
 
 ## Build, Test, and Development Commands
 
 - `pnpm install` installs the locked dependencies. Use Node.js `^22.19.0` or `>=24`.
-- `pnpm build` builds the host ESM library and browser client bundle into `lib/`.
+- `pnpm build` builds the bundle entry into `lib/` and each component's Host ESM library and browser client bundle into its own `components/*/lib/`.
 - `pnpm typecheck` runs strict TypeScript checks without emitting files.
 - `pnpm test` runs the full Vitest suite once under jsdom.
 - `pnpm exec vitest run tests/stream.client.spec.tsx` runs one test file.

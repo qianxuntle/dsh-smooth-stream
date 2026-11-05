@@ -36,11 +36,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
-import { FollowHost } from '../src/client/FollowHost.tsx'
-import { useSmoothStreamContent } from '../src/client/useSmoothStreamContent.ts'
-import { notifyFollowCommit } from '../src/client/teleprompterGlide.ts'
-import { debugRuntime } from '../src/client/debugRuntime.ts'
-import css from '../src/client/TypewriterAssistantNodeView.module.css'
+import { FollowHost } from '../components/smooth-stream/src/client/FollowHost.tsx'
+import { useSmoothStreamContent } from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
+import { notifyFollowCommit } from '../components/smooth-stream/src/client/teleprompterGlide.ts'
+import { debugRuntime } from '../components/smooth-stream/src/client/debugRuntime.ts'
+import css from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.module.css'
 import markdownCss from '../../deepseek-harness/packages/client/ui-primitives/src/markdown/MarkdownText.module.css'
 
 /* ------------------------------- fixtures --------------------------------- */

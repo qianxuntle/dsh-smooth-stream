@@ -2,12 +2,12 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
-import { DebugPanel, type DebugPanelProps } from '../src/client/DebugPanel.tsx'
-import { createSnapshotStore } from '../src/client/clientStore.ts'
-import { debugRuntime } from '../src/client/debugRuntime.ts'
-import { en } from '../src/client/locales.ts'
-import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
+import { TypewriterAssistantNodeView } from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.tsx'
+import { DebugPanel, type DebugPanelProps } from '../components/smooth-stream/src/client/DebugPanel.tsx'
+import { createSnapshotStore } from '../components/smooth-stream/src/client/clientStore.ts'
+import { debugRuntime } from '../components/smooth-stream/src/client/debugRuntime.ts'
+import { en } from '../components/smooth-stream/src/client/locales.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING } from '../components/smooth-stream/src/settings.ts'
 
 /**
  * The primitives module is mocked into the shape a renamed generation serves:

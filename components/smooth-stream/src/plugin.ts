@@ -4,9 +4,9 @@ import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import Schema from '@deepseek-ai/schemastery'
 import { DEFAULT_STREAM_CONFIG, type StreamConfig } from './config.ts'
 import { injectStreamConfig } from './boot-config.ts'
-import { STREAM_PACKAGE_NAME, STREAM_PACKAGE_VERSION } from './package-meta.ts'
+import { STREAM_PACKAGE_NAME, STREAM_PACKAGE_VERSION } from '../../../shared/package-meta.ts'
 import { inspectProfileInstallation, updateNpmProfilePackage } from './profile-installation.ts'
-import { registerSettingsChannel } from './settings-channel.ts'
+import { registerSettingsChannel } from '../../../shared/settings-channel.ts'
 import {
   createStreamSettingsScope,
   streamSettingsSchema,
@@ -26,7 +26,7 @@ import {
 } from './settings.ts'
 
 /** Display name shown by the Host loader while the plugin is mounted. */
-export const name = 'dsh-smooth-stream'
+export const name = 'dsh-smooth-output'
 
 /**
  * Plugin configuration accepted from the overlay's `config` section. Cordis

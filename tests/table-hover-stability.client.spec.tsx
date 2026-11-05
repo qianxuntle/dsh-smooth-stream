@@ -4,7 +4,7 @@ import {
   TABLE_HOVER_STABILITY_CSS,
   TABLE_HOVER_STABILITY_STYLE_ID,
   installTableHoverStability,
-} from '../src/client/tableHoverStability.ts'
+} from '../components/smooth-stream/src/client/tableHoverStability.ts'
 
 afterEach(() => {
   document.getElementById(TABLE_HOVER_STABILITY_STYLE_ID)?.remove()
@@ -17,6 +17,8 @@ describe('wide Markdown table hover stability', () => {
     const style = document.getElementById(TABLE_HOVER_STABILITY_STYLE_ID)
 
     expect(style?.textContent).toBe(TABLE_HOVER_STABILITY_CSS)
+    expect(style?.getAttribute('data-plugin')).toBe('dsh-smooth-output')
+    expect(style?.getAttribute('data-plugin-css')).toBe(TABLE_HOVER_STABILITY_STYLE_ID)
     expect(style?.textContent).toContain(`${TABLE_HOVER_STABILITY_SELECTOR}:hover`)
     expect(style?.textContent).toContain(`${TABLE_HOVER_STABILITY_SELECTOR}:focus-visible`)
     expect(style?.textContent).toContain('padding-bottom:0!important')

@@ -5,7 +5,7 @@ import { transform } from 'lightningcss'
 
 const output = process.argv[2] ?? '/tmp/smooth-stream-inline-code'
 await mkdir(output, { recursive: true })
-const source = await readFile(new URL('../src/client/TypewriterAssistantNodeView.module.css', import.meta.url))
+const source = await readFile(new URL('../components/smooth-stream/src/client/TypewriterAssistantNodeView.module.css', import.meta.url))
 const sheet = transform({ filename: 'assistant.module.css', code: source, cssModules: { pattern: '[local]' } }).code.toString()
 const browser = await chromium.launch({ executablePath: process.env.AUDIT_CHROMIUM ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true })
 try {

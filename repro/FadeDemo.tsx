@@ -1,7 +1,7 @@
 /** Standalone paint QA: real reveal/fade hooks, synthetic rich-text fixtures. */
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { useSmoothStreamContent } from '../src/client/useSmoothStreamContent.ts'
-import { fadeTailSize, useLogarithmicFade } from '../src/client/useLogarithmicFade.ts'
+import { useSmoothStreamContent } from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
+import { fadeTailSize, useLogarithmicFade } from '../components/smooth-stream/src/client/useLogarithmicFade.ts'
 import css from './FadeDemo.module.css'
 
 const ANSWER = '每一个新字符，先轻轻出现，再逐渐清晰。新的对数曲线让文字在前段保持通透，随后逐渐变实。\n\n网络短暂停顿时，末尾也会恢复正常亮度。重新收到内容后，旧字保持清晰，新字继续淡入。中文、English、é 和 👩‍👩‍👧‍👦 都保持完整。\n\n换行不会改变文字排版，选择与复制仍然使用原来的文本。'.repeat(3)

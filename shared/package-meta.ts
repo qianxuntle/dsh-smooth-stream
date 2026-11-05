@@ -1,6 +1,6 @@
 /** Host-only package metadata. The package manifest remains the source of truth. */
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -14,7 +14,15 @@ function packageManifestPath(): string {
   // transform instead supplies an http URL, where the project manifest is the
   // closest equivalent source of truth.
   try {
-    return join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json')
+    let directory = dirname(fileURLToPath(import.meta.url))
+    while (dirname(directory) !== directory) {
+      const candidate = join(directory, 'package.json')
+      if (existsSync(candidate)) {
+        const value = JSON.parse(readFileSync(candidate, 'utf8')) as { name?: string }
+        if (value.name === 'dsh-smooth-stream' || value.name === 'dsh-smooth-output') return candidate
+      }
+      directory = dirname(directory)
+    }
   } catch {
     // Fall through to the project root when a browser-oriented test transform
     // has replaced import.meta.url with a non-file URL.
@@ -32,8 +40,7 @@ function readRequiredString(field: keyof PackageManifest): string {
   return value
 }
 
-/** npm package name, read from this plugin's manifest. */
-export const STREAM_PACKAGE_NAME = readRequiredString('name')
+export const STREAM_PACKAGE_NAME = 'dsh-smooth-stream'
 
 /** Version of the code currently loaded by the Host, read from its manifest. */
 export const STREAM_PACKAGE_VERSION = readRequiredString('version')

@@ -1,4 +1,4 @@
-import { installSmoothMessageSend } from '../src/client/smoothMessageSend.ts'
+import { installSmoothMessageSend } from '../components/smooth-stream/src/client/smoothMessageSend.ts'
 
 const flow = document.querySelector<HTMLElement>('[data-chat-flow]')!
 const port = document.querySelector<HTMLElement>('[data-conversation-scroll]')!

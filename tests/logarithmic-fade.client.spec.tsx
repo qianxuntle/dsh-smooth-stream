@@ -1,9 +1,9 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { fadeTailSize, logarithmicOpacity, LogarithmicFadeController, useLogarithmicFade } from '../src/client/useLogarithmicFade.ts'
-import { FrameCoordinator } from '../src/client/FrameCoordinator.ts'
-import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
+import { fadeTailSize, logarithmicOpacity, LogarithmicFadeController, useLogarithmicFade } from '../components/smooth-stream/src/client/useLogarithmicFade.ts'
+import { FrameCoordinator } from '../components/smooth-stream/src/client/FrameCoordinator.ts'
+import { TypewriterAssistantNodeView } from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.tsx'
 
 /** Custom property the fade publishes its captured ink colour through. */
 const FADE_COLOR = '--dsh-smooth-stream-fade-color'

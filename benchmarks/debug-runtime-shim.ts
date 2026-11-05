@@ -1,4 +1,4 @@
-import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING } from '../components/smooth-stream/src/settings.ts'
 
 /** Browser diagnostics are intentionally absent from the pure benchmark. */
 export const debugRuntime = {

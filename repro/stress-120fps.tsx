@@ -1,13 +1,13 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createRoot } from 'react-dom/client'
-import { useSmoothStreamContent } from '../src/client/useSmoothStreamContent.ts'
-import { useConversationFollow } from '../src/client/teleprompterGlide.ts'
+import { useSmoothStreamContent } from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
+import { useConversationFollow } from '../components/smooth-stream/src/client/teleprompterGlide.ts'
 import styles from './stress-120fps.module.css'
 
 const STREAM_STATUS_COMPLETE = 'complete'
 
-import { FollowHost } from '../src/client/FollowHost.tsx'
-import { notifyFollowCommit } from '../src/client/teleprompterGlide.ts'
+import { FollowHost } from '../components/smooth-stream/src/client/FollowHost.tsx'
+import { notifyFollowCommit } from '../components/smooth-stream/src/client/teleprompterGlide.ts'
 
 interface MetricHistory {
   timestamps: number[]

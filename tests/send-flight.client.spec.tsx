@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createSendFlight, type FlightBox } from '../src/client/sendFlightGeometry.ts'
+import { createSendFlight, type FlightBox } from '../components/smooth-stream/src/client/sendFlightGeometry.ts'
 
 /**
  * A real 1280x900 DSH window, measured while sending a 770-character message:

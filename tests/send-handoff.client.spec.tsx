@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { SEND_REVEAL_OFFSET } from '../src/client/sendFlightGeometry.ts'
-import { ghostOpacityAt, revealFrames } from '../src/client/smoothMessageSend.ts'
+import { SEND_REVEAL_OFFSET } from '../components/smooth-stream/src/client/sendFlightGeometry.ts'
+import { ghostOpacityAt, revealFrames } from '../components/smooth-stream/src/client/smoothMessageSend.ts'
 
 /**
  * The tail of the send flight: the capsule has to hand the message over to the

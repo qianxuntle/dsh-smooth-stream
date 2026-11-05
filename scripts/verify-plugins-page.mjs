@@ -4,7 +4,7 @@
  *
  * Why this file exists: the switch rows have two faces assembled from ONE
  * component — the 0.1.5 Settings card (`settings.plugin.item`) and the 0.1.7
- * sidebar Plugins page (`plugins.bundle.config`). Every failure mode that matters is a
+ * sidebar component page (`plugins.row.config`). Every failure mode that matters is a
  * SILENT one, so none of them is visible to a source-level assertion:
  *
  *   1. HEADLESS PAGE — `view: 'page'` must arrive expanded and without the
@@ -31,8 +31,8 @@ import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
 const HERE = dirname(fileURLToPath(import.meta.url))
-const BUNDLE = join(HERE, '..', 'lib', 'client.js')
-const LOCALE = join(HERE, '..', 'src', 'client', 'locales.ts')
+const BUNDLE = join(HERE, '..', 'components', 'smooth-stream', 'lib', 'client.js')
+const LOCALE = join(HERE, '..', 'components', 'smooth-stream', 'src', 'client', 'locales.ts')
 /** The version the shipped bundle reports, read from the manifest so a
  * release bump cannot leave a stale literal behind in the fixture below. */
 const PACKAGE_VERSION = JSON.parse(
@@ -110,7 +110,7 @@ let mod
 try {
   require(BUNDLE)
   assert.ok(entry !== null, 'the bundle registered with the module loader')
-  assert.equal(entry.id, 'dsh-smooth-stream', 'the bundle keeps its module id')
+  assert.equal(entry.id, 'dsh-smooth-output', 'the output component uses its own module id')
   mod = entry.factory((id) => {
     if (id === 'react') return react
     if (id === 'react-dom') return require('react-dom')

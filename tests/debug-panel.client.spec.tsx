@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DebugPanel, type DebugPanelProps } from '../src/client/DebugPanel.tsx'
-import { debugRuntime, type DebugPanelFace, type DebugRuntimeState } from '../src/client/debugRuntime.ts'
-import { en } from '../src/client/locales.ts'
-import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
+import { DebugPanel, type DebugPanelProps } from '../components/smooth-stream/src/client/DebugPanel.tsx'
+import { debugRuntime, type DebugPanelFace, type DebugRuntimeState } from '../components/smooth-stream/src/client/debugRuntime.ts'
+import { en } from '../components/smooth-stream/src/client/locales.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING } from '../components/smooth-stream/src/settings.ts'
 
 afterEach(() => {
   cleanup()

@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { computeLiveBacklogStep, useSmoothStreamContent } from '../src/client/useSmoothStreamContent.ts'
+import { computeLiveBacklogStep, useSmoothStreamContent } from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 

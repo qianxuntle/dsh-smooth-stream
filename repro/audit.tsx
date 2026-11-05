@@ -19,12 +19,12 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { FollowHost } from '../src/client/FollowHost.tsx'
-import { useSmoothStreamContent } from '../src/client/useSmoothStreamContent.ts'
-import { useFpsGuard } from '../src/client/useFpsGuard.ts'
-import { AnimatedDisclosure } from '../src/client/AnimatedDisclosure.tsx'
-import { debugRuntime } from '../src/client/debugRuntime.ts'
-import { hasRecentConversationFollow, notifyFollowCommit } from '../src/client/teleprompterGlide.ts'
+import { FollowHost } from '../components/smooth-stream/src/client/FollowHost.tsx'
+import { useSmoothStreamContent } from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
+import { useFpsGuard } from '../components/smooth-stream/src/client/useFpsGuard.ts'
+import { AnimatedDisclosure } from '../components/smooth-stream/src/client/AnimatedDisclosure.tsx'
+import { debugRuntime } from '../components/smooth-stream/src/client/debugRuntime.ts'
+import { hasRecentConversationFollow, notifyFollowCommit } from '../components/smooth-stream/src/client/teleprompterGlide.ts'
 
 /* ----------------------------- audit config ------------------------------ */
 

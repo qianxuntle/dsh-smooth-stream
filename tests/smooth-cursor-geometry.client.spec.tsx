@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { measurePosition } from '../src/client/smoothCursorGeometry.ts'
-import { glyphSampleFor } from '../src/client/smoothCursorMetrics.ts'
+import { disposeCursorGeometry, measurePosition } from '../components/smooth-cursor/src/client/smoothCursorGeometry.ts'
+import { glyphSampleFor } from '../components/smooth-cursor/src/client/smoothCursorMetrics.ts'
 
 const fieldBox = { left: 100, top: 200, right: 500, bottom: 300, width: 400, height: 100 } as DOMRect
 
@@ -63,7 +63,39 @@ it.each([false, true])('measures contenteditable focus without changing a noncol
     selection.toString()]).toEqual(snapshot)
 })
 
-afterEach(()=>{vi.restoreAllMocks();document.body.replaceChildren();window.getSelection()?.removeAllRanges()})
+afterEach(()=>{disposeCursorGeometry(document);vi.restoreAllMocks();document.body.replaceChildren();window.getSelection()?.removeAllRanges()})
+
+it('isolates repeated question-input measurements from transcript observers and clears mirrored text', () => {
+  const field = document.createElement('input')
+  field.type = 'text'
+  field.style.cssText = 'font-size:16px;line-height:24px;padding:0;border:0'
+  document.body.append(field)
+  Object.defineProperty(field, 'clientWidth', { value: 400 })
+  Object.defineProperty(field, 'clientHeight', { value: 100 })
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  let measuredMirror: HTMLElement | null = null
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.tagName === 'SPAN') {
+      measuredMirror = this.parentElement
+      return { ...fieldBox, left: ((measuredMirror?.textContent?.length ?? 1) - 1) * 10, top: 0, height: 20 } as DOMRect
+    }
+    return { ...fieldBox, left: 0, top: 0 } as DOMRect
+  })
+  field.value = 'abc'
+  field.setSelectionRange(1, 1)
+  expect(measurePosition(field, fieldBox)?.x).toBe(110)
+  const host = document.querySelector('.dsh-cursor-measurement')!
+  const observer = new MutationObserver(() => {})
+  observer.observe(document.body, { childList: true, characterData: true, attributes: true, subtree: true })
+  field.setSelectionRange(3, 3)
+  expect(measurePosition(field, fieldBox)?.x).toBe(130)
+  expect(observer.takeRecords()).toHaveLength(0)
+  expect(document.querySelector('.dsh-cursor-measurement')).toBe(host)
+  expect((measuredMirror as HTMLElement | null)?.textContent).toBe('\u200B')
+  observer.disconnect()
+  disposeCursorGeometry(document)
+  expect(host.isConnected).toBe(false)
+})
 
 it('reuses a pre-read contenteditable box instead of reading the field a second time',()=>{
   const field=document.createElement('div')

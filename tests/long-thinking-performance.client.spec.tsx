@@ -1,25 +1,25 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { createElement, type ComponentProps, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
+import { TypewriterAssistantNodeView } from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.tsx'
 
 const engine = vi.hoisted(() => ({
   shown: undefined as string | undefined,
   options: undefined as { enabled: boolean, onRevealCommit?: () => void } | undefined,
   notify: vi.fn(),
 }))
-vi.mock('../src/client/useSmoothStreamContent.ts', () => ({
+vi.mock('../components/smooth-stream/src/client/useSmoothStreamContent.ts', () => ({
   useSmoothStreamContent: (text: string, options: typeof engine.options) => {
     engine.options = options
     return options?.enabled ? engine.shown ?? text : text
   },
 }))
-vi.mock('../src/client/harnessIcons.ts', () => ({ IconThink: () => null, IconChevronDown: () => null }))
-vi.mock('../src/client/teleprompterGlide.ts', () => ({ notifyFollowCommit: engine.notify }))
-vi.mock('../src/client/FollowHost.tsx', () => ({ FollowHost: ({ children }: { children: ReactNode }) => children }))
-vi.mock('../src/client/useFpsGuard.ts', () => ({ useFpsGuard: () => ({ ref: { current: null }, shouldHoldBack: () => false }) }))
-vi.mock('../src/client/useLogarithmicFade.ts', () => ({ useLogarithmicFade: () => {} }))
-vi.mock('../src/client/primitives-compat.tsx', () => ({ MarkdownText: () => null, JsonBlock: () => null, ImageGallery: () => null }))
+vi.mock('../components/smooth-stream/src/client/harnessIcons.ts', () => ({ IconThink: () => null, IconChevronDown: () => null }))
+vi.mock('../components/smooth-stream/src/client/teleprompterGlide.ts', () => ({ notifyFollowCommit: engine.notify }))
+vi.mock('../components/smooth-stream/src/client/FollowHost.tsx', () => ({ FollowHost: ({ children }: { children: ReactNode }) => children }))
+vi.mock('../components/smooth-stream/src/client/useFpsGuard.ts', () => ({ useFpsGuard: () => ({ ref: { current: null }, shouldHoldBack: () => false }) }))
+vi.mock('../components/smooth-stream/src/client/useLogarithmicFade.ts', () => ({ useLogarithmicFade: () => {} }))
+vi.mock('../components/smooth-stream/src/client/primitives-compat.tsx', () => ({ MarkdownText: () => null, JsonBlock: () => null, ImageGallery: () => null }))
 
 type Props = ComponentProps<typeof TypewriterAssistantNodeView>
 function props(text: string, options: { running?: boolean, autoExpand?: boolean } = {}): Props {
