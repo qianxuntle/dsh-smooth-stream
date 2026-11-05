@@ -172,7 +172,7 @@ describe('native sent-bubble flight', () => {
     expect(ghost.style.color).toBe(getComputedStyle(bubble).color)
     const frames = visualFrames()
     expect(frames).toHaveLength(65)
-    expect(frames[0]).toMatchObject({ left: '0px', top: '200px', width: '736px', height: '60px' })
+    expect(frames[0]).toMatchObject({ left: '353.28px', top: '200px', width: '382.72px', height: '60px' })
     expect(frames.at(-1)).toMatchObject({ left: '640px', top: '20px', width: '60px', height: '36px' })
     expect(frames.at(-1)?.borderRadius).toBe('18px')
     expect(frames.every(frame => frame.easing === undefined)).toBe(true)
@@ -191,14 +191,13 @@ describe('native sent-bubble flight', () => {
 
   it('leaves the composer text area instead of scaling the bubble to the whole panel', async () => {
     const rig = scene()
-    // A kernel that exposes the typed box: the flight must start there. Starting
-    // from the panel's gutters scaled the bubble up on every send, so short
-    // messages looked enlarged before they flew.
+    // A kernel that exposes the typed box: the flight caps it at the restored
+    // half-width rule, so a short message no longer starts as a card-wide bubble.
     document.querySelector<HTMLElement>('[data-composer-input]')!.getBoundingClientRect =
       () => box(520, 100, 310, 36)
     await rig.add('echo')
     const frames = visualFrames()
-    expect(frames[0]).toMatchObject({ left: '30px', top: '210px', width: '520px', height: '36px' })
+    expect(frames[0]).toMatchObject({ left: '279.6px', top: '210px', width: '270.4px', height: '36px' })
     expect(frames.at(-1)).toMatchObject({ left: '640px', top: '20px', width: '60px', height: '36px' })
   })
 
@@ -213,9 +212,9 @@ describe('native sent-bubble flight', () => {
     // The inward arc lingers near the composer vertically before rising.
     expect(Number.parseFloat(half.top!)).toBeGreaterThan((200 + 20) / 2)
     const widths = frames.map(frame => Number.parseFloat(frame.width!))
-    expect(widths[0]).toBe(736)
+    expect(widths[0]).toBe(382.72)
     expect(widths.at(-1)).toBe(60)
-    expect(widths[32]).not.toBeCloseTo((736 + 60) / 2, 0)
+    expect(widths[32]).not.toBeCloseTo((382.72 + 60) / 2, 0)
   })
 
   it('keeps every painted corner circular while the capsule gets shorter', async () => {
@@ -232,7 +231,7 @@ describe('native sent-bubble flight', () => {
     }
   })
 
-  it('starts long text at composer width and lands at bubble width without translating it', async () => {
+  it('starts long text at the capsule width and lands at bubble width without translating it', async () => {
     // JSDOM has no line geometry. Supply line counts so this checks the wrap
     // transition that Chromium uses during a real long-message flight.
     vi.spyOn(document, 'createRange').mockImplementation(() => {
@@ -256,11 +255,11 @@ describe('native sent-bubble flight', () => {
     const echo = await rig.add('echo', message, false, 200, 200)
     const text = visual().querySelector<HTMLElement>('[data-smooth-funnel-text]')!
     expect(text.textContent).toBe(message)
-    expect(text.style.width).toBe('736px')
+    expect(text.style.width).toBe('382.72px')
     expect(text.style.transform).toBe('')
     expect(text.style.whiteSpace).toBe(getComputedStyle(echo.querySelector('.host_bubble')!).whiteSpace)
     const textAnimation = calls.find(call => call.element === text)!
-    expect(textAnimation.frames[0]?.width).toBe('736px')
+    expect(textAnimation.frames[0]?.width).toBe('382.72px')
     expect(textAnimation.frames.at(-1)?.width).toBe('200px')
     nextFrame?.(performance.now())
     nextFrame?.(performance.now() + 8)
@@ -297,7 +296,7 @@ describe('native sent-bubble flight', () => {
     const boxFrames = calls.find(call => call.element === ghost)?.frames ?? []
     const textFrames = calls.find(call => call.element === label)?.frames ?? []
     expect(boxFrames[0]?.transform).toContain('translate3d(')
-    expect(boxFrames[0]?.transform).toContain('translate3d(-500px, 180px, 0)')
+    expect(boxFrames[0]?.transform).toContain('translate3d(-146.72px, 180px, 0)')
     expect(boxFrames[0]?.left).toBeUndefined()
     expect(boxFrames[0]?.width).toBeUndefined()
     expect(textFrames[0]?.transform).toContain('scale(')
@@ -331,7 +330,9 @@ describe('native sent-bubble flight', () => {
       expect(frame.top).toBeUndefined()
     }
     const firstScale = Number(boxFrames[0]!.transform!.match(/scale\(([-.\d]+)/)![1])
-    expect(firstScale * 477.36).toBeCloseTo(736, 3)
+    // The bubble is wider than the restored start rule allows, so the capsule
+    // starts at the bubble's own width and never scales it up.
+    expect(firstScale * 477.36).toBeCloseTo(477.36, 3)
   })
 
   it('does not start a queued native animation after the component is disabled', async () => {
@@ -356,7 +357,7 @@ describe('native sent-bubble flight', () => {
     await rig.add('user', '动画录制测试', false, 200, 18)
     expect(visual()).toBe(ghost)
     const retargetFrames = calls.filter(call => call.element === ghost).at(-1)?.frames ?? []
-    expect(retargetFrames[0]?.transform).toContain('translate3d(-500px, 180px, 0)')
+    expect(retargetFrames[0]?.transform).toContain('translate3d(-146.72px, 180px, 0)')
   })
 
   it('retargets the same capsule from the native playback clock without restarting', async () => {
@@ -364,7 +365,7 @@ describe('native sent-bubble flight', () => {
     const echo = await rig.add('echo', '重新定位的消息')
     const ghost = visual()
     const readGhost = vi.spyOn(ghost, 'getBoundingClientRect')
-    const sampled = createSendFlight(box(736, 70, 300, 60), box(60, 710, 120, 36), 736)(0.5)
+    const sampled = createSendFlight(box(382.72, 423.28, 300, 60), box(60, 710, 120, 36), 382.72)(0.5)
     calls[0]!.animation.currentTime = 260
     echo.remove()
     await rig.add('user', '重新定位的消息')
@@ -395,19 +396,19 @@ describe('native sent-bubble flight', () => {
     expect(rig.flow.parentElement!.style.zIndex).toBe('')
     expect(visual().querySelector('[data-smooth-funnel-label]')).not.toBeNull()
     expect(rig.flow.style.position).toBe('')
-    expect(visualFrames()[0]).toMatchObject({ left: '0px', top: '110px', width: '736px' })
+    expect(visualFrames()[0]).toMatchObject({ left: '353.28px', top: '110px', width: '382.72px' })
     visual().getBoundingClientRect = () => box(500, 200, 180, 55)
     echo.remove()
     await rig.add('user', '新的消息')
     expect(document.querySelectorAll('[data-smooth-funnel-visual]')).toHaveLength(1)
   })
 
-  it('preserves composer gutters and negative offsets instead of clamping the departure box', async () => {
+  it('starts from the panel right edge with the restored half-width capsule', async () => {
     const rig = scene()
     document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect =
       () => box(736, 54, 80, 98)
     await rig.add('echo')
-    expect(visualFrames()[0]).toMatchObject({ left: '-16px', top: '-20px', width: '736px', height: '98px' })
+    expect(visualFrames()[0]).toMatchObject({ left: '337.28px', top: '-20px', width: '382.72px', height: '98px' })
   })
 
   it('anchors the overlay in scroll content coordinates including borders and horizontal scrolling', async () => {
@@ -457,7 +458,7 @@ describe('native sent-bubble flight', () => {
       () => box(736, 70, 700, 98)
     await rig.add('echo', '很长的消息'.repeat(60), false, 477.36, 570)
     const widths = visualFrames().map(frame => Number.parseFloat(frame.width!))
-    expect(widths[0]).toBeCloseTo(736, 6)
+    expect(widths[0]).toBeCloseTo(477.36, 6)
     expect(widths.at(-1)).toBeCloseTo(477.36, 6)
     // The bubble is already painted at 477.36 while the capsule is in the air, so
     // no frame of the flight may be narrower than it.
@@ -478,7 +479,7 @@ describe('native sent-bubble flight', () => {
     const echo = await rig.add('echo', message, false, 260, 570)
     const ghost = visual()
     calls[0]!.animation.currentTime = 260
-    const sampled = createSendFlight(box(736, 70, 700, 98), box(260, 510, 120, 570), 736)(0.5)
+    const sampled = createSendFlight(box(382.72, 423.28, 700, 98), box(260, 510, 120, 570), 382.72)(0.5)
     echo.remove()
     await rig.add('user', message, false, 477.36, 570)
     const widths = paintedFrames(ghost, calls[3]!.frames).map(frame => Number.parseFloat(frame.width!))

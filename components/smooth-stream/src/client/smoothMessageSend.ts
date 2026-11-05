@@ -450,9 +450,16 @@ function startMotion(
   const scrollRect = scroll.getBoundingClientRect()
   const layerLeft = anchorRect.left - scrollRect.left + scroll.scrollLeft - scroll.clientLeft
   const layerTop = anchorRect.top - scrollRect.top + scroll.scrollTop - scroll.clientTop
-  // The flight leaves the composer's text area; its overlay is anchored to the
-  // flow, and may extend past the content column.
-  const fromWidth = continuation?.width ?? origin.width
+  // The capsule leaves the composer as a wide pill, but not one the size of the
+  // whole panel. 338f99f matched the demo by starting from the entire composer
+  // card, which scaled the bubble up to the card on every send — the transport's
+  // full width is wider than any bubble it lands in, so short messages looked
+  // enlarged before they flew. This restores the 79507bb rule: about half the
+  // composer width, clamped to the row it lands in, never narrower than the bubble.
+  const rowWidth = row.getBoundingClientRect().width
+  const fromWidth = continuation?.width
+    ?? Math.max(target.width, Math.min(origin.width * 0.52,
+      rowWidth > 0 ? rowWidth * 0.82 : origin.width))
   const fromHeight = continuation?.height ?? origin.height
   if (!Number.isFinite(fromWidth) || fromWidth <= 0 || !Number.isFinite(fromHeight) || fromHeight <= 0) {
     return undefined
