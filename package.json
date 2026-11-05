@@ -1,6 +1,6 @@
 {
   "name": "dsh-smooth-stream",
-  "version": "0.8.0-rc.2-fork.2",
+  "version": "0.8.0-rc.2-fork.3",
   "description": "Independent smooth output and smooth caret components for DeepSeek Harness.",
   "license": "MIT",
   "type": "module",

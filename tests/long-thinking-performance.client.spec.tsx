@@ -22,6 +22,13 @@ vi.mock('../components/smooth-stream/src/client/useLogarithmicFade.ts', () => ({
 vi.mock('../components/smooth-stream/src/client/primitives-compat.tsx', () => ({ MarkdownText: () => null, JsonBlock: () => null, ImageGallery: () => null }))
 
 type Props = ComponentProps<typeof TypewriterAssistantNodeView>
+/**
+ * Fold answers used by this suite. `autoExpand: false` used to switch the
+ * retired `thinkAutoExpand` boolean off; it now selects the per-phase policy
+ * that never opens the block on its own (running and settled both collapsed).
+ */
+const AUTO_FOLD = { running: 'expanded', settled: 'collapsed', height: 'limited' } as const
+const MANUAL_FOLD = { running: 'collapsed', settled: 'collapsed', height: 'limited' } as const
 function props(text: string, options: { running?: boolean, autoExpand?: boolean } = {}): Props {
   return {
     node: {
@@ -31,7 +38,7 @@ function props(text: string, options: { running?: boolean, autoExpand?: boolean 
     useTurnData: () => undefined,
     openFile: () => {}, fileMentions: () => undefined,
     t: (key: string) => key,
-    thinkAutoExpand: options.autoExpand ?? true,
+    thinkFold: options.autoExpand === false ? MANUAL_FOLD : AUTO_FOLD,
     logarithmicFade: false,
     motionPreference: 'force-smooth',
   } as unknown as Props

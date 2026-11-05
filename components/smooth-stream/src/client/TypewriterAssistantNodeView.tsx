@@ -12,11 +12,28 @@ import { useLogarithmicFade } from './useLogarithmicFade.ts'
 import { useDecoupledMarkdown } from './useDecoupledMarkdown.ts'
 import { FollowHost } from './FollowHost.tsx'
 import { DEFAULT_STREAM_CONFIG, type StreamMode } from '../config.ts'
+import {
+  DEFAULT_THINK_FOLD,
+  DEFAULT_TURN_FOLD,
+  foldStateFor,
+  type FoldOverride,
+  type ThinkFoldPolicy,
+} from '../fold-policy.ts'
 import { DEFAULT_STREAM_SETTINGS, type StreamMotionPreference } from '../settings.ts'
 import css from './TypewriterAssistantNodeView.module.css'
 
 type AssistantProps = ChatNodeViewProps<'assistant-step'>
 type MarkdownProps = Pick<ComponentProps<typeof MarkdownText>, 'labels' | 'fileMentions' | 'text'>
+
+/**
+ * Kernel seat for one expanded reasoning body. The takeover never names the
+ * registry key itself: `index.ts` dispatches the kernel's
+ * `conversation.chat.reasoning.body` child slot and hands the result here.
+ * @param text - the reasoning text to render, already smoothed.
+ * @param running - whether this block is still the streaming tail.
+ * @returns the kernel's own body contribution.
+ */
+export type ReasoningBodySeat = (text: string, running: boolean) => ReactNode
 
 function usePrefersReducedMotion(): boolean {
   const [reduced, setReduced] = useState(
@@ -633,19 +650,22 @@ function AnimatedReasoning({
   text,
   running,
   preset,
-  thinkAutoExpand,
+  thinkFold,
   motionReduced,
   logarithmicFade,
   shouldHoldBack,
   followSpeedCpsRef,
   followRevealScaleRef,
   snapAutoCollapse,
+  eager = false,
+  renderBody,
   t,
 }: {
   text: string
   running: boolean
   preset: StreamSmoothingPreset
-  thinkAutoExpand: boolean
+  /** Per-phase disclosure and expanded height for this reasoning block. */
+  thinkFold: ThinkFoldPolicy
   motionReduced: boolean
   logarithmicFade: boolean
   shouldHoldBack: () => boolean
@@ -653,10 +673,21 @@ function AnimatedReasoning({
   followRevealScaleRef?: { current: number } | undefined
   /** 0.1.x single rows snap the auto-close and let their follower absorb the step; on 0.2.x the collapse lands exactly at the ownership handoff, so it must glide. */
   snapAutoCollapse: boolean
+  /** Whether this reasoning block belongs to the active or latest turn (for lazy translation gating). */
+  eager?: boolean | undefined
+  /**
+   * Kernel seat for the expanded reasoning body, present only when a feature
+   * other than the kernel's own default replaced
+   * `conversation.chat.reasoning.body`. The takeover then renders that
+   * contribution instead of its own body, so host-native translations and any
+   * later reasoning-body feature keep working; the plugin's own display-layer
+   * translation stays out of the way while it does.
+   */
+  renderBody?: ReasoningBodySeat | undefined
   t: AssistantProps['t']
 }) {
   const reduced = motionReduced
-  const [expanded, setExpanded] = useState(running && thinkAutoExpand)
+  const [expanded, setExpanded] = useState(running && thinkFold.running === 'expanded')
   const [autoClosed, setAutoClosed] = useState(false)
   const summaryRef = useRef<HTMLSpanElement>(null)
   const fadeRootRef = useRef<HTMLDivElement>(null)
@@ -693,16 +724,131 @@ function AnimatedReasoning({
     },
   })
   const shown = running && expanded && !reduced ? displayed : text
-  const summary = expanded ? '' : running ? latestLine(shown) : firstLine(text)
+  const [translation, setTranslation] = useState<{ key: string; text: string } | null>(null)
+  const translationKeyRef = useRef<string>('')
+  const inFlightRef = useRef<{ controller: AbortController; key: string } | null>(null)
+  // A kernel feature owns the expanded body: draw it and leave translation to
+  // it, because two translations in one reasoning row would disagree.
+  const ownsBody = renderBody === undefined
+  let enabled = true
+  let lang = 'zh-CN'
+  let mode = 'lazy'
+  try {
+    if (ownsBody && !running && typeof localStorage !== 'undefined') {
+      enabled = localStorage.getItem('dsh-think-translate:think') !== 'false'
+      lang = localStorage.getItem('dsh-think-translate:lang') || 'zh-CN'
+      mode = localStorage.getItem('dsh-think-translate:mode') || 'lazy'
+    }
+  } catch {
+    // Storage read errors fall back to defaults.
+  }
+  const cacheKey = `${lang}|${text}`
+  // A settled block can change without a running phase; only show its own translation.
+  const visibleTranslation = ownsBody && !running && enabled && translation?.key === cacheKey
+    ? translation.text
+    : null
+
+  useEffect(() => {
+    // A kernel feature owns the body; this plugin keeps no translation state of
+    // its own for the block.
+    if (!ownsBody) {
+      setTranslation(null)
+      translationKeyRef.current = ''
+      inFlightRef.current?.controller.abort()
+      inFlightRef.current = null
+      return
+    }
+    // 1. Defer translation until the block settles to keep typewriter motion pure
+    // and avoid flooding the backend with partial streaming text snapshots.
+    if (running) {
+      setTranslation(null)
+      translationKeyRef.current = ''
+      inFlightRef.current?.controller.abort()
+      inFlightRef.current = null
+      return
+    }
+    if (!text || !text.trim()) {
+      setTranslation(null)
+      translationKeyRef.current = ''
+      inFlightRef.current?.controller.abort()
+      inFlightRef.current = null
+      return
+    }
+    if (!enabled) {
+      setTranslation(null)
+      translationKeyRef.current = ''
+      inFlightRef.current?.controller.abort()
+      inFlightRef.current = null
+      return
+    }
+
+    // 2. Honor sibling plugin's translation timing modes:
+    // - 'eager': translates all rows
+    // - 'lazy' (default): translates latest/active row eagerly, waits for historical rows to expand
+    // - 'expand': waits for any row to expand
+    const shouldTranslate = mode === 'eager' || (mode === 'lazy' && eager) || expanded
+    if (!shouldTranslate) {
+      return
+    }
+
+    // Request ownership is independent of disclosure toggling: if already translated
+    // or currently fetching the exact text, do not duplicate or abort in flight.
+    if (translationKeyRef.current === cacheKey || inFlightRef.current?.key === cacheKey) return
+
+    inFlightRef.current?.controller.abort()
+    const controller = new AbortController()
+    inFlightRef.current = { controller, key: cacheKey }
+
+    // 3. Only commit the cache key once the request succeeds.
+    fetch('/_xlate/translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, target: lang }),
+      signal: controller.signal,
+    })
+      .then(async res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (controller.signal.aborted) return
+        if (data && data.ok && !data.skipped && typeof data.text === 'string' && data.text.trim() && data.text !== text) {
+          translationKeyRef.current = cacheKey
+          setTranslation({ key: cacheKey, text: data.text })
+        }
+      })
+      .catch(() => {
+        // Fall back gracefully when the endpoint is inactive or unreachable.
+      })
+      .finally(() => {
+        if (inFlightRef.current?.controller === controller) {
+          inFlightRef.current = null
+        }
+      })
+  }, [ownsBody, text, running, expanded, eager, enabled, lang, mode])
+
+  useEffect(() => {
+    return () => {
+      inFlightRef.current?.controller.abort()
+      inFlightRef.current = null
+    }
+  }, [])
+
+  const summary = expanded ? '' : running
+    ? latestLine(shown)
+    : (visibleTranslation ? firstLine(visibleTranslation) : firstLine(text))
   useLogarithmicFade(fadeRootRef, logarithmicFade && !reduced && expanded, running, fadeSpeedRef)
 
+  // Only the phase and its answer drive disclosure. Depending on the whole
+  // policy would re-assert the answer when `height` alone changed, folding a
+  // block the reader had just opened.
+  const target = foldStateFor(thinkFold, running)
   useLayoutEffect(() => {
-    // Only the running state owns disclosure while auto-expand is on; with it
-    // off, a manual toggle is never wrestled back by the stream.
-    if (thinkAutoExpand) {
-      setExpanded(running)
-      setAutoClosed(!running)
-    }
+    // The policy, not the stream, owns disclosure at a phase flip: running and
+    // settled each carry their own answer, so a block can open when its stream
+    // starts and survive the flip. A manual toggle in between is never wrestled
+    // back, because this effect only runs when the phase or its answer changes.
+    setExpanded(target === 'expanded')
+    // A policy-driven collapse is the automatic one: 0.1.x snaps it and lets
+    // the follower absorb the height step instead of animating the track too.
+    setAutoClosed(target === 'collapsed')
     if (running) {
       userScrolledRef.current = false
     }
@@ -710,7 +856,11 @@ function AnimatedReasoning({
     // correction in the SAME task, before the grown-but-uncompensated frame
     // can reach a paint.
     notifyFollowCommit(commitAnchorRef.current)
-  }, [running, thinkAutoExpand])
+  }, [running, target])
+  // A height-only change re-measures the block without touching disclosure.
+  useLayoutEffect(() => {
+    notifyFollowCommit(commitAnchorRef.current)
+  }, [thinkFold.height])
 
   useEffect(() => {
     // Only the live stream owns the reading position. A settled block is
@@ -790,6 +940,14 @@ function AnimatedReasoning({
     element.scrollLeft = running ? element.scrollWidth - element.clientWidth : 0
   }, [running, summary])
 
+  // The kernel renders its body Seat only inside an open disclosure, so the
+  // contribution is mounted exactly there. While closed the takeover draws its
+  // own smoothed text underneath (the collapsed track is fully clipped), which
+  // keeps the height glide and leaves the feature unmounted — and therefore
+  // untranslated — until the reader opens the block, exactly as the kernel's
+  // own ReasoningRow leaves it.
+  const hostedBody = expanded && renderBody !== undefined ? renderBody(shown, running) : undefined
+
   // Preserve FollowHost's layout wrapper without mounting a second scroll owner.
   return (
     <div className={css.follow} ref={commitAnchorRef}>
@@ -830,7 +988,27 @@ function AnimatedReasoning({
             </>
           )}
         >
-          <div ref={fadeRootRef} className={css.thinkBody}><ThinkBodyText shown={shown} /></div>
+          <div
+            ref={fadeRootRef}
+            className={css.thinkBody}
+            data-unbounded={thinkFold.height === 'full' || undefined}
+          >
+            {hostedBody !== undefined ? (
+              hostedBody
+            ) : visibleTranslation ? (
+              <>
+                <div className={css.thinkTranslation}>{visibleTranslation}</div>
+                <details className={css.thinkOriginal}>
+                  <summary className={css.thinkOriginalSummary}>
+                    {(t as unknown as (key: string) => string)('message.original')}
+                  </summary>
+                  <div className={css.thinkOriginalBody}><ThinkBodyText shown={shown} /></div>
+                </details>
+              </>
+            ) : (
+              <ThinkBodyText shown={shown} />
+            )}
+          </div>
         </AnimatedDisclosure>
       </div>
     </div>
@@ -854,7 +1032,8 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   revealCharsPerSec: _revealCharsPerSec = DEFAULT_STREAM_CONFIG.revealCharsPerSec,
   scrollSpeedPxPerSec: _scrollSpeedPxPerSec = DEFAULT_STREAM_CONFIG.scrollSpeedPxPerSec,
   maxScrollSpeedPxPerSec: _maxScrollSpeedPxPerSec = DEFAULT_STREAM_CONFIG.maxScrollSpeedPxPerSec,
-  thinkAutoExpand = DEFAULT_STREAM_SETTINGS.thinkAutoExpand,
+  thinkFold = DEFAULT_THINK_FOLD,
+  turnFold = DEFAULT_TURN_FOLD,
   logarithmicFade = DEFAULT_STREAM_SETTINGS.logarithmicFade,
   controlScroll = true,
   motionPreference = DEFAULT_STREAM_SETTINGS.motionPreference,
@@ -865,6 +1044,7 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   loadImage,
   fileMentions,
   turnProcess,
+  renderReasoningBody,
   t,
 }: AssistantProps & {
   /**
@@ -875,12 +1055,22 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
    * field, so it is declared here and erased at compile time.
    */
   groupPart?: 'reasoning' | 'response' | undefined
+  /**
+   * Kernel reasoning-body seat, supplied by the takeover only when the
+   * kernel's own default was replaced at `conversation.chat.reasoning.body`
+   * (see `index.ts`). Absent on older kernels, on the shadow fallback that
+   * declares no children, and whenever the default still owns the slot; the
+   * renderer then keeps full ownership of the reasoning body.
+   */
+  renderReasoningBody?: ReasoningBodySeat | undefined
   mode?: StreamMode
   preset?: StreamSmoothingPreset
   revealCharsPerSec?: number
   scrollSpeedPxPerSec?: number
   maxScrollSpeedPxPerSec?: number
-  thinkAutoExpand?: boolean
+  thinkFold?: ThinkFoldPolicy
+  /** Whether the plugin overrides the kernel's Turn-process fold. */
+  turnFold?: FoldOverride
   logarithmicFade?: boolean
   controlScroll?: boolean
   motionPreference?: StreamMotionPreference
@@ -913,6 +1103,32 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   // only the answer step folds, only in compact-transcript mode, and only
   // once the turn has closed (foldable implies it). Mirrors the built-in
   // assistant renderer so the takeover keeps the official behavior.
+  // The kernel opens a live Turn's process unconditionally and ignores
+  // `setOpen` until the Turn closes, so applying the override while streaming
+  // would burn the once-per-Turn chance without saving anything. Wait for the
+  // Turn itself to close: an intermediate step settling is not a closed Turn.
+  const turnClosed = (node.location.kind === 'turn' || node.location.kind === 'step')
+    && node.location.turn.status === 'closed'
+  // One override per Turn and per mounted answer row: the answer is saved the
+  // first time this closed Turn is foldable, and a later manual fold is never
+  // taken back while the row stays mounted.
+  const syncedTurnRef = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    if (turnFold === 'follow' || !turnClosed) return
+    // A split kernel renders one answer step as a reasoning row and a response
+    // row with the same `data.step`; only the response row answers for it, or
+    // the second one would re-apply over a manual fold.
+    if (groupPart === 'reasoning') return
+    if (turnProcess === undefined || !turnProcess.foldable) return
+    // A sibling row of the same Turn (an earlier step added by a historical
+    // page) must not answer either.
+    if (data.step !== (turnProcess.spec.answerStep ?? 0)) return
+    if (syncedTurnRef.current === data.turn) return
+    syncedTurnRef.current = data.turn
+    // Always save, even when `open` already matches: an unstored open is the
+    // kernel's temporary default, which the next input may fold back.
+    turnProcess.setOpen(turnFold === 'expanded')
+  }, [turnFold, turnClosed, groupPart, turnProcess, data.turn, data.step])
   const reasoningHidden = turnProcess !== undefined
     && turnProcess.foldable
     && turnProcess.spec.answerStep === data.step
@@ -963,6 +1179,10 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     if (tail?.closing?.finalNode.seq !== data.finalNode.seq) return undefined
     return { turn, seq: data.finalNode.seq, openFile }
   }, [data.finalNode, openFile, tail, turn])
+  const isLatest = !streaming
+    && data.finalNode !== undefined
+    && tail?.closing?.finalNode.seq === data.finalNode.seq
+  const eager = streaming || isLatest
   const mentions = useMemo(
     () => owner === undefined ? undefined : fileMentions(owner),
     [fileMentions, owner],
@@ -1032,13 +1252,15 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
               text={block.text}
               running={streaming && index === last && (groupPart !== 'reasoning' || stepTailIsReasoning)}
               preset={preset}
-              thinkAutoExpand={thinkAutoExpand}
+              thinkFold={thinkFold}
               logarithmicFade={logarithmicFade && data.status !== 'interrupted'}
               motionReduced={reduced}
               shouldHoldBack={shouldHoldBack}
               followSpeedCpsRef={reasoningOwnsSpeed && index === last ? rootSpeedRef : undefined}
               followRevealScaleRef={reasoningOwnsSpeed && index === last ? rootRevealScaleRef : undefined}
               snapAutoCollapse={groupPart === undefined}
+              eager={eager}
+              renderBody={renderReasoningBody}
               t={t}
             />
           </FoldableReasoning>,
