@@ -1,6 +1,6 @@
 {
   "name": "dsh-smooth-output",
-  "version": "0.8.0-rc.2-fork.3",
+  "version": "0.8.3",
   "private": true,
   "description": "Smooth reply rendering, conversation scrolling, and message sending.",
   "type": "module",
