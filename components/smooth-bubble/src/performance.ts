@@ -4,6 +4,8 @@ export interface TranscriptMetrics {
   shiftedRows: number
   maxShiftPx: number
   scrollCorrections: number
+  scrollTimelineRows?: number
+  anticipatedScrollPx?: number
 }
 
 /** Timing only: never include the message, DOM, session ID or request payload. */
@@ -18,6 +20,13 @@ export interface BubblePerformanceReport {
   geometryReads: number
   geometryMs?: number
   keyframeUpdates?: number
+  gestureMs?: number
+  eventDispatchMs?: number
+  scrollMs?: number
+  maxScrollMs?: number
+  firstCallbackDelayMs?: number
+  maxCallbackLagMs?: number
+  callbackFrameMs?: number[]
   transcript?: TranscriptMetrics
   frameMs: number[]
   longTaskMs: number[]
@@ -40,6 +49,9 @@ export function parseBubblePerformance(value: unknown): BubblePerformanceReport 
     || !count(v.observerBatches) || !count(v.geometryReads)
     || (v.geometryMs !== undefined && !duration(v.geometryMs))
     || (v.keyframeUpdates !== undefined && !count(v.keyframeUpdates))
+    || ['gestureMs', 'eventDispatchMs', 'scrollMs', 'maxScrollMs', 'firstCallbackDelayMs', 'maxCallbackLagMs']
+      .some(key => v[key] !== undefined && !duration(v[key]))
+    || (v.callbackFrameMs !== undefined && !samples(v.callbackFrameMs, 512))
     || !samples(v.frameMs, 512) || !samples(v.longTaskMs, 32)) return undefined
   return {
     recordedAt: v.recordedAt,
@@ -50,10 +62,15 @@ export function parseBubblePerformance(value: unknown): BubblePerformanceReport 
     observerBatches: v.observerBatches, geometryReads: v.geometryReads,
     geometryMs: typeof v.geometryMs === 'number' ? v.geometryMs : 0,
     keyframeUpdates: typeof v.keyframeUpdates === 'number' ? v.keyframeUpdates : 0,
+    ...Object.fromEntries(['gestureMs', 'eventDispatchMs', 'scrollMs', 'maxScrollMs', 'firstCallbackDelayMs', 'maxCallbackLagMs']
+      .filter(key => typeof v[key] === 'number').map(key => [key, v[key]])),
+    ...(Array.isArray(v.callbackFrameMs) ? { callbackFrameMs: [...v.callbackFrameMs] as number[] } : {}),
     ...(t !== undefined && count(t.capturedRows) && count(t.animatedRows) && count(t.shiftedRows)
       && duration(t.maxShiftPx) && count(t.scrollCorrections) ? { transcript: {
         capturedRows: t.capturedRows, animatedRows: t.animatedRows, shiftedRows: t.shiftedRows,
         maxShiftPx: t.maxShiftPx, scrollCorrections: t.scrollCorrections,
+        ...(count(t.scrollTimelineRows) ? { scrollTimelineRows: t.scrollTimelineRows } : {}),
+        ...(duration(t.anticipatedScrollPx) ? { anticipatedScrollPx: t.anticipatedScrollPx } : {}),
       } } : {}),
     frameMs: [...v.frameMs], longTaskMs: [...v.longTaskMs],
   }

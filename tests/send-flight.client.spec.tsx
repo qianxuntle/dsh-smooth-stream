@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createSendFlight, retargetSendFlight, type FlightBox } from '../components/smooth-bubble/src/client/sendFlightGeometry.ts'
+import { createSendFlight, type FlightBox } from '../components/smooth-bubble/src/client/sendFlightGeometry.ts'
 
 /**
  * A real 1280x900 DSH window, measured while sending a 770-character message:
@@ -22,22 +22,21 @@ function monotoneNonIncreasing(values: number[]): boolean {
 }
 
 describe('send flight width', () => {
-  it('keeps position and velocity through three destination updates on the original clock', () => {
-    let flight = createSendFlight(COMPOSER, SHORT_BUBBLE, COMPOSER.width)
-    for (const [index, at] of [0.2, 0.45, 0.7].entries()) {
-      const destination = { ...SHORT_BUBBLE, left: SHORT_BUBBLE.left - 10 * (index + 1),
-        right: SHORT_BUBBLE.right - 10 * (index + 1), top: SHORT_BUBBLE.top - 20 * (index + 1) }
-      const previous = flight
-      flight = retargetSendFlight(previous, at, destination)
-      const step = 1e-5
-      for (const key of ['x', 'y', 'width', 'height'] as const) {
-        expect(flight(at)[key]).toBeCloseTo(previous(at)[key], 8)
-        const oldVelocity = (previous(at + step)[key] - previous(at)[key]) / step
-        const newVelocity = (flight(at + step)[key] - flight(at)[key]) / step
-        expect(newVelocity).toBeCloseTo(oldVelocity, 1)
+  it('finishes height and position together instead of leaving a stretch-only tail', () => {
+    for (const target of [SHORT_BUBBLE, LONG_BUBBLE]) {
+      const flight = createSendFlight(COMPOSER, target, COMPOSER.width)
+      for (const at of [0.5, 0.7, 0.9, 0.98]) {
+        const sample = flight(at)
+        expect(sample.height).not.toBe(target.height)
+        expect((sample.height - COMPOSER.height) / (target.height - COMPOSER.height)).toBeCloseTo(sample.progress, 8)
+        expect(sample.width).toBeGreaterThan(0)
+        expect(sample.height).toBeGreaterThan(0)
+        expect(sample.width).toBeLessThanOrEqual(Math.max(COMPOSER.width, target.width) + 1e-6)
+        expect(sample.height).toBeLessThanOrEqual(Math.max(COMPOSER.height, target.height) + 1e-6)
       }
-      expect(flight(1)).toMatchObject({ x: destination.left, y: destination.top,
-        width: destination.width, height: destination.height })
+      expect(flight(1)).toMatchObject({ x: target.left, y: target.top, width: target.width, height: target.height })
+      const near = flight(1 - 1e-5), end = flight(1)
+      expect(Math.hypot(end.x - near.x, end.y - near.y)).toBeLessThan(1e-5)
     }
   })
 

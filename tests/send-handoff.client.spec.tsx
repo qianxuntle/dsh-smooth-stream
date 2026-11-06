@@ -13,7 +13,7 @@ afterEach(() => {
 describe('single visual handoff', () => {
   it('reveals the native bubble atomically when the opaque flight finishes', async () => {
     scene = createSendScene()
-    const echo = await scene.add('echo')
+    const echo = await scene.depart()
     expect(echo.bubble!.style.visibility).toBe('hidden')
     expect((scene.calls[0]!.element as HTMLElement).style.opacity).toBe('1')
     scene.finish()
@@ -22,10 +22,10 @@ describe('single visual handoff', () => {
     expect(scene.calls).toHaveLength(1)
   })
 
-  it('keeps one visual across separate echo removal and durable insertion commits', async () => {
+  it('keeps one visual across separate native removal and replacement commits', async () => {
     vi.useFakeTimers()
     scene = createSendScene()
-    const echo = await scene.add('echo')
+    const echo = await scene.depart()
     echo.row.remove()
     await flushMutations()
     await vi.advanceTimersByTimeAsync(40)
@@ -39,9 +39,9 @@ describe('single visual handoff', () => {
     expect(durable.bubble!.style.visibility).toBe('')
   })
 
-  it('does not replay a flight whose echo already finished before acknowledgement', async () => {
+  it('does not replay a completed flight when its native row is replaced', async () => {
     scene = createSendScene()
-    const echo = await scene.add('echo')
+    const echo = await scene.depart()
     scene.finish()
     echo.row.remove()
     const durable = await scene.add('user')
@@ -52,7 +52,7 @@ describe('single visual handoff', () => {
 
   it('continues acknowledgement without measuring a composer that was unmounted', async () => {
     scene = createSendScene()
-    const echo = await scene.add('echo')
+    const echo = await scene.depart()
     scene.card.remove()
     echo.row.remove()
     await scene.add('user')
@@ -60,10 +60,10 @@ describe('single visual handoff', () => {
     expect(document.querySelectorAll('[data-smooth-funnel-visual]')).toHaveLength(1)
   })
 
-  it('cleans an abandoned echo after the bounded handoff grace period', async () => {
+  it('cleans an abandoned native row after the bounded handoff grace period', async () => {
     vi.useFakeTimers()
     scene = createSendScene()
-    const echo = await scene.add('echo')
+    const echo = await scene.depart()
     echo.row.remove()
     await flushMutations()
     await vi.advanceTimersByTimeAsync(161)
@@ -73,7 +73,7 @@ describe('single visual handoff', () => {
 
   it('stops immediately when the whole conversation unmounts', async () => {
     scene = createSendScene()
-    await scene.add('echo')
+    await scene.depart()
     scene.flow.remove()
     await flushMutations()
     expect(document.querySelector('[data-smooth-funnel-visual]')).toBeNull()

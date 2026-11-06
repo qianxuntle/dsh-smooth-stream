@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { box, createSendScene, flushMutations, visibleFrame } from './helpers/send-scene.ts'
-import { createSendFlight } from '../components/smooth-bubble/src/client/sendFlightGeometry.ts'
 
 let scene: ReturnType<typeof createSendScene> | undefined
 afterEach(() => {
@@ -15,7 +14,7 @@ afterEach(() => {
 describe('single sent-bubble flight', () => {
   it('animates exactly one opaque box from the input dimensions to the final bubble', async () => {
     scene = createSendScene()
-    const { bubble } = await scene.add('echo')
+    const { bubble } = await scene.depart()
     expect(scene.calls).toHaveLength(1)
     const call = scene.calls[0]!
     expect(call.element.hasAttribute('data-smooth-funnel-visual')).toBe(true)
@@ -42,7 +41,7 @@ describe('single sent-bubble flight', () => {
     const range = vi.spyOn(document, 'createRange')
     scene = createSendScene()
     const text = '长消息'.repeat(100)
-    await scene.add('echo', text, 200, 200)
+    await scene.depart(text, 200, 200)
     expect(scene.calls).toHaveLength(1)
     const label = document.querySelector<HTMLElement>('[data-smooth-funnel-text]')!
     expect(label.textContent).toBe(text)
@@ -52,96 +51,284 @@ describe('single sent-bubble flight', () => {
     expect(range).not.toHaveBeenCalled()
   })
 
-  it('does not animate the composer card when the first message moves it', async () => {
+  it('does not animate ordinary composer layout changes outside a hero send', async () => {
     scene = createSendScene()
     scene.send()
     scene.card.getBoundingClientRect = () => box(736, 70, 800, 60)
-    await scene.add('echo')
+    await scene.add('user')
     expect(scene.calls).toHaveLength(1)
     expect(scene.calls.every(call => call.element !== scene!.card)).toBe(true)
     expect(scene.calls[0]!.frames[0]!.transform).toBe('translate3d(90px, 710px, 0)')
   })
 
-  it('changes the destination on the same animation without restarting its clock', async () => {
+  it('moves the resident composer smoothly when a first send changes the content phase', async () => {
+    scene = createSendScene()
+    const content = document.createElement('div')
+    content.setAttribute('data-conversation-content', '')
+    content.setAttribute('data-content-phase', 'hero')
+    content.setAttribute('data-conversation-session', 'first-session')
+    document.body.append(content)
+    content.append(scene.card)
+    let top = 450
+    scene.card.getBoundingClientRect = () => box(736, 70, top, 60)
+    scene.card.style.setProperty('will-change', 'opacity', 'important')
+    scene.input.focus()
+    scene.send()
+    top = 800
+    content.setAttribute('data-content-phase', 'active')
+    await flushMutations()
+    const composer = scene.calls.find(call => call.element === scene!.card)!
+    expect(composer.frames[0]).toMatchObject({ translate: '0px -350px' })
+    expect(composer.frames.at(-1)).toMatchObject({ translate: '0px 0px' })
+    expect(composer.options).toMatchObject({ duration: 520, composite: 'add' })
+    expect(document.querySelectorAll('[data-composer-input]')).toHaveLength(1)
+    expect(document.activeElement).toBe(scene.input)
+    await scene.add('user')
+    expect(scene.calls.filter(call => call.element.hasAttribute('data-smooth-funnel-visual'))).toHaveLength(1)
+    scene.input.value = 'next draft'
+    scene.finish(scene.calls.indexOf(composer))
+    expect(scene.input.value).toBe('next draft')
+    expect(scene.card.style.getPropertyValue('will-change')).toBe('opacity')
+    expect(scene.card.style.getPropertyPriority('will-change')).toBe('important')
+  })
+
+  it('does not carry a rejected first send into a later hero navigation', async () => {
+    vi.useFakeTimers()
+    scene = createSendScene()
+    const content = document.createElement('div')
+    content.setAttribute('data-conversation-content', '')
+    content.setAttribute('data-content-phase', 'hero')
+    document.body.append(content)
+    content.append(scene.card)
+    scene.send()
+    vi.advanceTimersByTime(5000)
+    scene.card.getBoundingClientRect = () => box(736, 70, 800, 60)
+    content.setAttribute('data-content-phase', 'active')
+    await flushMutations()
+    expect(scene.calls).toHaveLength(0)
+  })
+
+  it('cleans up the first-send composer movement when smoothing is disabled', async () => {
+    let active = true
+    let changed: (() => void) | undefined
+    scene = createSendScene({ enabled: () => active, subscribe: listener => {
+      changed = listener
+      return () => { changed = undefined }
+    } })
+    const content = document.createElement('div')
+    content.setAttribute('data-conversation-content', '')
+    content.setAttribute('data-content-phase', 'hero')
+    document.body.append(content)
+    content.append(scene.card)
+    scene.send()
+    scene.card.getBoundingClientRect = () => box(736, 70, 800, 60)
+    content.setAttribute('data-content-phase', 'active')
+    await flushMutations()
+    const composer = scene.calls.find(call => call.element === scene!.card)!
+    active = false
+    changed?.()
+    expect(composer.cancel).toHaveBeenCalledOnce()
+    expect(scene.card.style.willChange).toBe('')
+  })
+
+  it('holds the input-sized visual until the authoritative box is stable, then flies once', async () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => { frames.push(callback); return frames.length }))
+    scene = createSendScene()
+    scene.send()
+    const echo = await scene.add('echo')
+    const call = scene.calls[0]!
+    expect(document.querySelector('[data-smooth-funnel-visual]')).toBe(call.element)
+    expect(call.animation.pause).toHaveBeenCalledOnce()
+    expect(echo.bubble!.style.visibility).toBe('hidden')
+    frames.shift()!(performance.now())
+    frames.shift()!(performance.now())
+    expect(call.animation.play).not.toHaveBeenCalled()
+    expect(call.setKeyframes).not.toHaveBeenCalled()
+    echo.row.remove()
+    const native = await scene.add('user', '你好', 260, 80)
+    frames.shift()!(performance.now())
+    expect(call.animation.play).not.toHaveBeenCalled()
+    frames.shift()!(performance.now())
+    expect(call.animation.play).toHaveBeenCalledOnce()
+    expect(call.animation.currentTime).toBe(0)
+    expect(call.options.duration).toBe(520)
+    expect(call.frames[0]!.transform).toBe('translate3d(90px, 710px, 0)')
+    expect(call.frames.at(-1)!.transform).toBe('translate3d(510px, 120px, 0)')
+    expect(visibleFrame(call.element, call.frames.at(-1)!)).toMatchObject({ width: 260, height: 80 })
+    expect(native.bubble!.style.visibility).toBe('hidden')
+    expect(call.frames).toHaveLength(65)
+    expect(scene.calls).toHaveLength(1)
+  })
+
+  it('chooses the final flow and geometry before starting the same visual', async () => {
+    scene = createSendScene()
+    scene.send()
+    const provisional = document.createElement('div')
+    provisional.setAttribute('data-chat-flow', '')
+    scene.flow.append(provisional)
+    await scene.add('echo', '你好', 60, 36, false, provisional)
+    const call = scene.calls[0]!
+    provisional.remove()
+    await flushMutations()
+    expect(call.cancel).not.toHaveBeenCalled()
+    const durableFlow = document.createElement('div')
+    durableFlow.setAttribute('data-chat-flow', '')
+    scene.flow.append(durableFlow)
+    const durable = await scene.add('user', '你好', 260, 80, false, durableFlow)
+    expect(call.cancel).not.toHaveBeenCalled()
+    expect(call.animation.currentTime).toBe(0)
+    expect(call.animation.play).toHaveBeenCalledOnce()
+    expect(durable.bubble!.style.visibility).toBe('hidden')
+    expect(scene.calls).toHaveLength(1)
+    expect(call.frames.at(-1)!.transform).toBe('translate3d(510px, 120px, 0)')
+    call.animation.currentTime = 200
+    durableFlow.append(document.createElement('div'))
+    await flushMutations()
+    expect(call.setKeyframes).toHaveBeenCalledOnce()
+    expect(call.animation.currentTime).toBe(200)
+  })
+
+  it('waits for delayed acknowledgement instead of flying at a provisional size and correcting it', async () => {
+    vi.useFakeTimers()
     scene = createSendScene()
     const echo = await scene.add('echo')
     const call = scene.calls[0]!
-    call.animation.currentTime = 260
-    const current = createSendFlight(box(680, 90, 710, 40), box(60, 710, 120, 36), 680)(0.5)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(call.animation.play).not.toHaveBeenCalled()
+    expect(call.setKeyframes).not.toHaveBeenCalled()
     echo.row.remove()
     const durable = await scene.add('user', '你好', 200, 100)
-    await vi.waitFor(() => expect(call.setKeyframes).toHaveBeenCalledOnce())
-    expect(scene.calls).toHaveLength(1)
-    expect(call.cancel).not.toHaveBeenCalled()
-    expect(call.animation.currentTime).toBe(260)
+    expect(call.animation.play).toHaveBeenCalledOnce()
     expect(call.setKeyframes).toHaveBeenCalledOnce()
-    const continuation = call.frames.find(frame => frame.offset === 0.5)!
-    expect(visibleFrame(call.element, continuation).width).toBeCloseTo(current.width, 1)
+    expect(call.options.duration).toBe(520)
+    expect(call.animation.currentTime).toBe(0)
     expect(visibleFrame(call.element, call.frames.at(-1)!)).toMatchObject({ width: 200, height: 100 })
     expect(durable.bubble!.style.visibility).toBe('hidden')
-    expect(document.querySelectorAll('[data-smooth-funnel-visual]')).toHaveLength(1)
-  })
-
-  it('keeps an unchanged destination and animation when the echo is acknowledged', async () => {
-    scene = createSendScene()
-    const echo = await scene.add('echo')
-    echo.row.remove()
-    await scene.add('user')
     expect(scene.calls).toHaveLength(1)
-    expect(scene.calls[0]!.cancel).not.toHaveBeenCalled()
-    expect(scene.calls[0]!.setKeyframes).not.toHaveBeenCalled()
   })
 
-  it('batches Host DOM commits into one geometry read without rewriting hidden paint', async () => {
-    let nextFrame: FrameRequestCallback | undefined
-    const raf = vi.fn((callback: FrameRequestCallback) => { nextFrame = callback; return 1 })
-    vi.stubGlobal('requestAnimationFrame', raf)
+  it('waits for Host input folding and its final geometry before departure', async () => {
+    vi.useFakeTimers()
     scene = createSendScene()
-    const echo = await scene.add('echo')
-    const measure = vi.spyOn(echo.bubble!, 'getBoundingClientRect')
-    const paint = vi.spyOn(echo.bubble!.style, 'setProperty')
+    scene.send()
+    scene.flow.setAttribute('data-input-fold', '')
+    const native = await scene.add('user')
+    const call = scene.calls[0]!
+    await vi.advanceTimersByTimeAsync(100)
+    expect(call.animation.play).not.toHaveBeenCalled()
+    native.bubble!.getBoundingClientRect = () => box(200, 570, 80, 100)
+    scene.flow.removeAttribute('data-input-fold')
+    await vi.advanceTimersByTimeAsync(40)
+    expect(call.animation.play).toHaveBeenCalledOnce()
+    expect(call.frames.at(-1)!.transform).toBe('translate3d(570px, 80px, 0)')
+    expect(call.options.duration).toBe(520)
+    expect(call.setKeyframes).toHaveBeenCalledOnce()
+  })
+
+  it('waits for actual native scroll to settle instead of flying toward a predicted position', async () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length })
+    scene = createSendScene()
+    scene.send()
+    Object.defineProperty(scene.scroll, 'scrollHeight', { value: 1400 })
+    const incoming = await scene.add('user')
+    incoming.bubble!.getBoundingClientRect = () => box(60, 710, 500 - scene!.scroll.scrollTop, 36)
+    const call = scene.calls[0]!
+    for (const top of [100, 180, 240]) {
+      scene.scroll.scrollTop = top
+      frames.shift()!(performance.now())
+      expect(call.animation.play).not.toHaveBeenCalled()
+    }
+    frames.shift()!(performance.now())
+    expect(call.animation.play).toHaveBeenCalledOnce()
+    expect(call.frames.at(-1)!.transform).toBe('translate3d(710px, 260px, 0)')
+    scene.finish()
+    expect(incoming.bubble!.style.visibility).toBe('')
+    expect(call.options.duration).toBe(520)
+  })
+
+  it('does not mistake the persistent Host motion scope for an active fold', async () => {
+    scene = createSendScene()
+    scene.flow.setAttribute('data-chat-motion', '')
+    await scene.depart()
+    expect(scene.calls[0]!.animation.play).toHaveBeenCalledOnce()
+  })
+
+  it('finishes the original curve without a final measurement or extra settling animation', async () => {
+    scene = createSendScene()
+    const incoming = await scene.depart()
+    const call = scene.calls[0]!
+    const measured = vi.spyOn(incoming.bubble!, 'getBoundingClientRect')
+    const finalFrames = call.frames
+    scene.finish()
+    expect(measured).not.toHaveBeenCalled()
+    expect(call.options.duration).toBe(520)
+    expect(call.animation.play).toHaveBeenCalledOnce()
+    expect(call.setKeyframes).toHaveBeenCalledOnce()
+    expect(call.frames).toBe(finalFrames)
+    expect(call.cancel).toHaveBeenCalledOnce()
+    expect(incoming.bubble!.style.visibility).toBe('')
+    expect(document.querySelector('[data-smooth-send-layer]')).toBeNull()
+  })
+
+  it('releases an unacknowledged preview after the bounded wait', async () => {
+    vi.useFakeTimers()
+    scene = createSendScene()
+    const incoming = await scene.add('echo')
+    await vi.advanceTimersByTimeAsync(5000)
+    const call = scene.calls[0]!
+    expect(call.animation.play).not.toHaveBeenCalled()
+    expect(call.cancel).toHaveBeenCalledOnce()
+    expect(incoming.bubble!.style.visibility).toBe('')
+    expect(document.querySelector('[data-smooth-send-layer]')).toBeNull()
+  })
+
+  it('keeps the fixed curve when an identical authoritative row is replaced', async () => {
+    scene = createSendScene()
+    const original = await scene.depart()
+    const call = scene.calls[0]!
+    const frames = call.frames
+    call.animation.currentTime = 260
+    original.row.remove()
+    const replacement = await scene.add('user')
+    expect(call.frames).toBe(frames)
+    expect(call.setKeyframes).toHaveBeenCalledOnce()
+    expect(call.animation.currentTime).toBe(260)
+    expect(call.animation.play).toHaveBeenCalledOnce()
+    expect(replacement.bubble!.style.visibility).toBe('hidden')
+    expect(scene.calls).toHaveLength(1)
+  })
+
+  it('does not remeasure or rewrite a flying bubble on unrelated Host commits', async () => {
+    scene = createSendScene()
+    const native = await scene.depart()
+    const measure = vi.spyOn(native.bubble!, 'getBoundingClientRect')
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame')
     for (let index = 0; index < 4; index++) {
       scene.flow.append(document.createElement('div'))
       await flushMutations()
     }
     expect(measure).not.toHaveBeenCalled()
-    expect(raf).toHaveBeenCalledOnce()
-    nextFrame!(performance.now())
-    expect(measure).toHaveBeenCalledOnce()
-    expect(paint).not.toHaveBeenCalled()
-    expect(scene.calls).toHaveLength(1)
-    expect(scene.calls[0]!.setKeyframes).not.toHaveBeenCalled()
+    expect(raf).not.toHaveBeenCalled()
+    expect(scene.calls[0]!.setKeyframes).toHaveBeenCalledOnce()
   })
 
-  it('uses browser-computed landing geometry without forcing layout during the flight', async () => {
-    let nextFrame!: FrameRequestCallback
-    let receive!: IntersectionObserverCallback
-    const observe = vi.fn(), unobserve = vi.fn(), disconnect = vi.fn()
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { nextFrame = callback; return 1 })
-    vi.stubGlobal('IntersectionObserver', class {
-      constructor(callback: IntersectionObserverCallback) { receive = callback }
-      observe = observe
-      unobserve = unobserve
-      disconnect = disconnect
-    })
+  it('does not install a geometry observer that could alter the flight after departure', async () => {
+    const observe = vi.fn()
+    vi.stubGlobal('IntersectionObserver', class { observe = observe })
     scene = createSendScene()
-    const echo = await scene.add('echo')
-    const measure = vi.spyOn(echo.bubble!, 'getBoundingClientRect')
+    await scene.depart()
     scene.flow.append(document.createElement('div'))
+    scene.scroll.dispatchEvent(new Event('scroll'))
     await flushMutations()
-    nextFrame(performance.now())
-    expect(observe).toHaveBeenCalledExactlyOnceWith(echo.bubble)
-    expect(measure).not.toHaveBeenCalled()
-    receive([{ target: echo.bubble, boundingClientRect: box(60, 710, 100, 36) } as IntersectionObserverEntry], {} as IntersectionObserver)
-    expect(measure).not.toHaveBeenCalled()
+    expect(observe).not.toHaveBeenCalled()
     expect(scene.calls[0]!.setKeyframes).toHaveBeenCalledOnce()
-    scene.dispose()
-    expect(disconnect).toHaveBeenCalledOnce()
   })
 
   it('does not replay when the same row is removed and reinserted', async () => {
     scene = createSendScene()
-    const echo = await scene.add('echo')
+    const echo = await scene.depart()
     scene.flow.append(echo.row)
     await flushMutations()
     expect(scene.calls).toHaveLength(1)
@@ -200,7 +387,7 @@ describe('single sent-bubble flight', () => {
 
   it('removes its visual and restores scroll positioning on disposal', async () => {
     scene = createSendScene()
-    const echo = await scene.add('echo')
+    const echo = await scene.depart()
     expect(scene.scroll.style.position).toBe('')
     expect(document.querySelector('[data-smooth-send-layer]')?.parentElement).toBe(document.documentElement)
     expect(scene.scroll.querySelector('[data-smooth-send-layer]')).toBeNull()

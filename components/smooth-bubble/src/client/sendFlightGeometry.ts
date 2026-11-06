@@ -48,30 +48,6 @@ export function sendRetargetProgress(time: number, start: number): number {
   return u * u * (3 - 2 * u)
 }
 
-/** Keep the original flight clock and velocity when the Host moves its target. */
-export function retargetSendFlight(
-  previous: (time: number) => FlightSample,
-  start: number,
-  target: FlightBox,
-): (time: number) => FlightSample {
-  const end = previous(1)
-  const dx = target.left - end.x, dy = target.top - end.y
-  const dw = target.width - end.width, dh = target.height - end.height
-  return time => {
-    const sample = previous(time)
-    const correction = sendRetargetProgress(time, start)
-    return {
-      ...sample,
-      x: sample.x + dx * correction,
-      y: sample.y + dy * correction,
-      width: Math.max(0, sample.width + dw * correction),
-      height: Math.max(0, sample.height + dh * correction),
-      tx: sample.tx + (dx + dw) * (correction - 1),
-      ty: sample.ty + dy * (correction - 1),
-    }
-  }
-}
-
 /** Solve the same cubic-bezier timing function used by the demo. */
 export function sendFlightEase(t: number): number {
   if (t <= 0) return 0
@@ -90,42 +66,6 @@ export function sendFlightEase(t: number): number {
     s = (lo + hi) / 2
   }
   return fy(s)
-}
-
-/** Fritsch-Carlson interpolation of the demo's height waypoints. */
-function monotoneHeight(from: number, to: number): (progress: number) => number {
-  const heightAt = (remaining: number): number => to + remaining * (from - to)
-  const points = [
-    [0, from], [0.18, heightAt(0.42)], [0.42, heightAt(0.12)],
-    [0.68, to], [1, to],
-  ] as const
-  const n = points.length
-  const dx: number[] = [], slopes: number[] = []
-  for (let i = 0; i < n - 1; i++) {
-    dx[i] = points[i + 1]![0] - points[i]![0]
-    slopes[i] = (points[i + 1]![1] - points[i]![1]) / dx[i]!
-  }
-  const c = new Array<number>(n).fill(0)
-  for (let i = 1; i < n - 1; i++) {
-    if (slopes[i - 1]! * slopes[i]! <= 0) continue
-    const w1 = 2 * dx[i]! + dx[i - 1]!
-    const w2 = dx[i]! + 2 * dx[i - 1]!
-    c[i] = (w1 + w2) / (w1 / slopes[i - 1]! + w2 / slopes[i]!)
-  }
-  return progress => {
-    const x = clamp01(progress)
-    if (x <= 0) return from
-    if (x >= 1) return to
-    let i = 0
-    while (i < n - 2 && x > points[i + 1]![0]) i++
-    const h = dx[i]!
-    const u = (x - points[i]![0]) / h
-    const u2 = u * u, u3 = u2 * u
-    return (2 * u3 - 3 * u2 + 1) * points[i]![1]
-      + (u3 - 2 * u2 + u) * h * c[i]!
-      + (-2 * u3 + 3 * u2) * points[i + 1]![1]
-      + (u3 - u2) * h * c[i + 1]!
-  }
 }
 
 function innerArc(from: Point, to: Point): (progress: number) => Point {
@@ -202,7 +142,6 @@ export function createSendFlight(
   from: FlightBox, target: FlightBox, boxWidth: number,
 ): (time: number) => FlightSample {
   const path = innerArc({ x: from.left, y: from.top }, { x: target.left, y: target.top })
-  const heightAt = monotoneHeight(from.height, target.height)
   const dx = from.right - target.right
   // The landing box is the width this flight has to end on. The bubble is already
   // painted at that width while the capsule is still in the air, so a frame below
@@ -230,7 +169,9 @@ export function createSendFlight(
       // way in its non-arc scene).
       x: right - width, y: point.y,
       width,
-      height: heightAt(progress),
+      // Shape and position finish together; no early height stop followed by
+      // a separate horizontal stretch near the destination.
+      height: from.height + (target.height - from.height) * progress,
       tx, ty, progress,
     }
   }

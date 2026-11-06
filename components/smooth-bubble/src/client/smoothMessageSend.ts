@@ -1,10 +1,12 @@
 import {
-  createSendFlight, retargetSendFlight, sendRetargetProgress, SEND_FLIGHT_MS,
+  createSendFlight, SEND_FLIGHT_MS,
   type FlightBox, type FlightSample,
 } from './sendFlightGeometry.ts'
 import type { BubblePerformanceReport } from '../performance.ts'
 import { createSendPerformance } from './sendPerformance.ts'
 import { createSendTranscript } from './sendTranscript.ts'
+import { sendMessageSurface } from './sendMessageSurface.ts'
+import { createComposerEntrance } from './composerEntrance.ts'
 
 /**
  * Send the composed message out of the input box and into its bubble.
@@ -41,7 +43,10 @@ interface PendingEcho {
 
 interface FunnelMotion {
   readonly target: HTMLElement
+  readonly retainingLanding: boolean
   readonly flow: HTMLElement
+  readonly port: HTMLElement
+  readonly root: HTMLElement
   readonly duration: number
   readonly layer: HTMLElement
   readonly ghost: HTMLElement
@@ -49,7 +54,7 @@ interface FunnelMotion {
   readonly animation: Animation
   stop(): void
   adopt(bubble: HTMLElement): void
-  retarget(bubble: HTMLElement, rect: DOMRectReadOnly): boolean
+  prepareLanding(): void
 }
 
 function reducedMotion(preference: 'auto' | 'force-smooth' | 'force-reduced'): boolean {
@@ -225,14 +230,12 @@ function flightFrame(sample: FlightSample, radius: number, offset: number, bound
 
 function flightFrames(
   sampleAt: (time: number) => FlightSample,
-  startOffset: number,
   radiusAt: (time: number) => number,
   bounds: { width: number; height: number },
 ): Keyframe[] {
   const frames: Keyframe[] = []
-  if (startOffset > 0) frames.push(flightFrame(sampleAt(startOffset), radiusAt(startOffset), 0, bounds))
   for (let index = 0; index <= FRAME_SAMPLES; index++) {
-    const time = startOffset + (1 - startOffset) * index / FRAME_SAMPLES
+    const time = index / FRAME_SAMPLES
     const sample = sampleAt(time)
     frames.push(flightFrame(sample, radiusAt(time), time, bounds))
   }
@@ -250,6 +253,7 @@ function startMotion(
   onDone: (motion: FunnelMotion, finished: boolean) => void,
   transcripts: ReturnType<typeof createSendTranscript>,
   submittedOrigin?: DOMRect,
+  observeGeometry?: (start: number, updated: boolean) => void,
 ): FunnelMotion | undefined {
   if (typeof bubble.animate !== 'function') return undefined
   const flow = row.closest<HTMLElement>('[data-chat-flow]')
@@ -257,11 +261,14 @@ function startMotion(
   const card = document.querySelector<HTMLElement>('[data-composer-card]')
   const input = document.querySelector<HTMLElement>('[data-composer-input]')
   if (flow === null || flow === undefined || scroll === null || scroll === undefined) return undefined
+  let root = flow
+  for (let parent = flow.parentElement?.closest<HTMLElement>('[data-chat-flow]');
+    parent != null && scroll.contains(parent); parent = parent.parentElement?.closest<HTMLElement>('[data-chat-flow]')) root = parent
   const transcript = transcripts.prepare(flow)
   const inputBox = input?.getBoundingClientRect()
   const origin = submittedOrigin ?? (inputBox !== undefined && inputBox.width > 0 && inputBox.height > 0
     ? inputBox : card?.getBoundingClientRect())
-  const targetRect = bubble.getBoundingClientRect()
+  const targetRect = transcript?.landing(bubble.getBoundingClientRect()) ?? bubble.getBoundingClientRect()
   if (flow === null || flow === undefined || scroll === null || scroll === undefined
     || origin === undefined || origin.width <= 0 || origin.height <= 0
     || targetRect.width <= 0 || targetRect.height <= 0) {
@@ -277,6 +284,13 @@ function startMotion(
   const originalFlight = sampleAt
   let radiusAt = (time: number): number => startRadius + (endRadius - startRadius) * originalFlight(time).progress
   let currentBubble = bubble
+  let currentFlow = flow
+  let started = false
+  let initialFrame = 0
+  const duration = SEND_FLIGHT_MS
+  let settledBox: FlightBox | undefined
+  let settledScroll: { left: number; top: number; height: number } | undefined
+  let settleTimer: ReturnType<typeof setTimeout> | undefined
   let active = true
   const layer = document.createElement('div')
   layer.setAttribute('data-smooth-send-layer', '')
@@ -292,11 +306,10 @@ function startMotion(
   Object.assign(ghost.style, { left: '0', top: '0' })
   const label = visualLabel(bubble)
   Object.assign(label.style, { left: '0', top: '0' })
-  layoutText(label, landing.width, getComputedStyle(bubble))
+  layoutText(label, origin.width, getComputedStyle(input ?? bubble))
   ghost.append(label)
   layer.append(ghost)
-  document.documentElement.append(layer)
-  const frames = flightFrames(sampleAt, 0, radiusAt, bounds)
+  const frames = flightFrames(sampleAt, radiusAt, bounds)
   // Give the visual its first shape before the browser starts the timeline.
   Object.assign(ghost.style, {
     transform: frames[0]!.transform,
@@ -305,6 +318,8 @@ function startMotion(
   let animation: Animation
   try {
     animation = ghost.animate(frames, { duration: SEND_FLIGHT_MS, easing: 'linear', fill: 'both' })
+    animation.pause()
+    animation.currentTime = 0
   } catch {
     transcript?.stop()
     layer.remove()
@@ -320,16 +335,27 @@ function startMotion(
     })
     target.style.setProperty('visibility', 'hidden', 'important')
   }
-  hide(bubble)
-  transcript?.playAlongside(animation)
+  const hideMessage = (target: HTMLElement): void => {
+    hide(target)
+    // Visibility preserves the clock/action row's native height throughout the
+    // flight. It must not appear early at an uncompensated scroll position.
+    for (const chrome of sendMessageSurface(target).chrome) hide(chrome)
+  }
+  hideMessage(bubble)
   const motion: FunnelMotion = {
     get target() { return currentBubble },
-    flow, duration: SEND_FLIGHT_MS, layer, ghost, label, animation,
+    get retainingLanding() { return transcript?.active ?? false },
+    get flow() { return currentFlow },
+    port: scroll, root, get duration() { return duration }, layer, ghost, label, animation,
     stop() {
       if (!active) return
       active = false
-      const finished = Number(animation.currentTime ?? 0) >= SEND_FLIGHT_MS
-      transcript?.stop()
+      cancelAnimationFrame(initialFrame)
+      clearTimeout(settleTimer)
+      initialFrame = 0
+      const finished = started && Number(animation.currentTime ?? 0) >= duration
+      if (finished) transcript?.finish(sendMessageSurface(currentBubble).surface)
+      else transcript?.stop()
       // Reveal and remove in one JS task, with no opacity animation or gap.
       for (const [target, previous] of hidden) {
         if (previous.value === '') target.style.removeProperty('visibility')
@@ -341,48 +367,83 @@ function startMotion(
       onDone(motion, finished)
     },
     adopt(next) {
-      if (!active) return
-      hide(next)
+      if (!active) { transcript?.adopt(sendMessageSurface(next).surface); return }
+      hideMessage(next)
+      if (currentBubble !== next) settledBox = undefined
       currentBubble = next
+      currentFlow = next.closest<HTMLElement>('[data-chat-flow]') ?? currentFlow
+      motion.prepareLanding()
     },
-    retarget(next, rect) {
-      if (!active || !next.isConnected) return false
-      const progress = Math.max(0, Math.min(1, Number(animation.currentTime ?? 0) / SEND_FLIGHT_MS))
-      if (progress >= 1) { motion.stop(); return false }
-      if (rect.width <= 0 || rect.height <= 0) { motion.stop(); return false }
-      const destination = inViewport(rect)
-      const changed = Math.abs(destination.left - landing.left) > 0.1
-        || Math.abs(destination.top - landing.top) > 0.1
-        || Math.abs(destination.width - landing.width) > 0.1
-        || Math.abs(destination.height - landing.height) > 0.1
-      hide(next)
-      currentBubble = next
-      if (!changed) return false
-      const effect = animation.effect as KeyframeEffect | null
-      if (typeof effect?.setKeyframes !== 'function') { motion.stop(); return false }
-      landing = destination
-      sampleAt = retargetSendFlight(sampleAt, progress, landing)
-      const previousRadius = radiusAt
-      const radiusDelta = topLeftRadius(next, rect.width, rect.height) - previousRadius(1)
-      radiusAt = time => previousRadius(time) + radiusDelta * sendRetargetProgress(time, progress)
-      layoutText(label, landing.width, getComputedStyle(next))
-      // Only a new destination may enlarge the fixed paint box. Animation
-      // frames change clipping, never the layout width/height of the ghost.
-      if (landing.width > bounds.width) {
-        bounds.width = landing.width
-        ghost.style.width = `${bounds.width}px`
-      }
-      if (landing.height > bounds.height) {
-        bounds.height = landing.height
-        ghost.style.height = `${bounds.height}px`
-      }
-      // Change the remaining destination on the SAME animation and clock.
-      // No cancel(), play(), currentTime reset, or second visual at handoff.
-      effect.setKeyframes(flightFrames(sampleAt, progress, radiusAt, bounds))
-      return true
+    prepareLanding() {
+      if (active && !started && initialFrame === 0) initialFrame = requestAnimationFrame(startFlight)
     },
   }
-  animation.addEventListener('finish', () => motion.stop(), { once: true })
+  const sameBox = (a: FlightBox | undefined, b: FlightBox): boolean => a !== undefined
+    && Math.abs(a.left - b.left) <= 0.1 && Math.abs(a.top - b.top) <= 0.1
+    && Math.abs(a.width - b.width) <= 0.1 && Math.abs(a.height - b.height) <= 0.1
+  const startFlight = (): void => {
+    initialFrame = 0
+    if (!active || started) return
+    if (!scroll.isConnected || !root.isConnected) { motion.stop(); return }
+    if (!currentBubble.isConnected) return
+    const start = performance.now()
+    transcript?.refresh()
+    const rect = currentBubble.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) { observeGeometry?.(start, false); motion.prepareLanding(); return }
+    const destination = inViewport(rect)
+    const scrollBox = { left: scroll.scrollLeft, top: scroll.scrollTop, height: scroll.scrollHeight }
+    const stable = sameBox(settledBox, destination) && settledScroll !== undefined
+      && Math.abs(settledScroll.left - scrollBox.left) <= 0.1
+      && Math.abs(settledScroll.top - scrollBox.top) <= 0.1 && settledScroll.height === scrollBox.height
+    settledBox = destination
+    settledScroll = scrollBox
+    // Host input folds change the actual layout, not just scrollTop. Wait for
+    // their final commit and two matching projected boxes before departure.
+    const foldingSelector = '[data-input-fold], [data-chat-motion="collapse"], [data-chat-motion="reveal"]'
+    const folding = root.matches(foldingSelector) || root.querySelector(foldingSelector) !== null
+    if (!stable || folding) { observeGeometry?.(start, false); motion.prepareLanding(); return }
+    // A local echo is not the authoritative Factory seat. Keep the SAME
+    // visual at the captured input box until its Host message/pending steering
+    // replacement is available, even when acknowledgement spans two commits.
+    if (currentBubble.closest('[data-submission-echo]') !== null) { observeGeometry?.(start, false); return }
+    // Commit the ACTUAL settled viewport position, not a guessed future floor.
+    // The transcript releases its preparation-only prediction before the clock
+    // starts, so native reveal needs no position adjustment after this curve.
+    transcript?.refresh(true)
+    landing = destination
+    sampleAt = createSendFlight(inViewport(origin), landing, origin.width)
+    const flight = sampleAt
+    const radius = topLeftRadius(currentBubble, rect.width, rect.height)
+    radiusAt = time => startRadius + (radius - startRadius) * flight(time).progress
+    bounds.width = Math.max(origin.width, landing.width)
+    bounds.height = Math.max(origin.height, landing.height)
+    ghost.style.width = `${bounds.width}px`
+    ghost.style.height = `${bounds.height}px`
+    layoutText(label, landing.width, getComputedStyle(currentBubble))
+    const effect = animation.effect as KeyframeEffect | null
+    if (typeof effect?.setKeyframes !== 'function') { motion.stop(); return }
+    effect.setKeyframes(flightFrames(sampleAt, radiusAt, bounds))
+    observeGeometry?.(start, true)
+    started = true
+    clearTimeout(settleTimer)
+    animation.currentTime = 0
+    animation.play()
+    const clock = document.timeline?.currentTime ?? null
+    if (clock !== null) animation.startTime = clock
+    transcript?.playAlongside(animation)
+  }
+  // Preparing the final seat is visible as a stationary input-sized capsule,
+  // never as a provisional right-aligned destination or an extra fly-out.
+  document.documentElement.append(layer)
+  transcript?.hold()
+  settleTimer = setTimeout(() => motion.stop(), ECHO_TTL_MS)
+  motion.prepareLanding()
+  animation.addEventListener('finish', () => {
+    if (!active || !started || Number(animation.currentTime ?? 0) < duration - 0.5) return
+    // The complete curve and its deadline are fixed at departure. There is no
+    // finish-time geometry read, destination correction, or settling tail.
+    motion.stop()
+  })
   animation.addEventListener('cancel', () => motion.stop(), { once: true })
   return motion
 }
@@ -399,56 +460,11 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   const recentMessages = new WeakMap<HTMLElement, PendingEcho>()
   const handoffTimers = new Map<FunnelMotion, ReturnType<typeof setTimeout>>()
   const transcripts = createSendTranscript()
-  const pendingMeasurements = new Set<FunnelMotion>()
-  let measureFrame = 0
+  const composerEntrance = createComposerEntrance()
   const performanceCapture = createSendPerformance(
     options.diagnosticsEnabled ?? (() => false),
     report => options.onPerformanceReport?.({ ...report, transcript: transcripts.snapshot() }),
   )
-  const geometryTargets = new Map<Element, FunnelMotion>()
-  const applyGeometry = (motion: FunnelMotion, rect: DOMRectReadOnly, start: number): void => {
-    const updated = motion.retarget(motion.target, rect)
-    performanceCapture.geometry(start, updated)
-  }
-  const geometryObserver = typeof IntersectionObserver === 'undefined' ? undefined : new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      const motion = geometryTargets.get(entry.target)
-      geometryTargets.delete(entry.target)
-      geometryObserver!.unobserve(entry.target)
-      if (motion === undefined || !motions.has(motion) || motion.target !== entry.target || !entry.target.isConnected) continue
-      // Chromium has already computed this rect during rendering. Reading it
-      // here cannot synchronously flush the whole conversation's layout.
-      applyGeometry(motion, entry.boundingClientRect, performance.now())
-    }
-  })
-  const forgetGeometry = (motion: FunnelMotion): void => {
-    for (const [target, owner] of geometryTargets) {
-      if (owner !== motion) continue
-      geometryObserver?.unobserve(target)
-      geometryTargets.delete(target)
-    }
-  }
-  const measureLater = (motion: FunnelMotion): void => {
-    pendingMeasurements.add(motion)
-    if (measureFrame) return
-    measureFrame = requestAnimationFrame(() => {
-      measureFrame = 0
-      const batch = [...pendingMeasurements]
-      pendingMeasurements.clear()
-      for (const item of batch) {
-        if (!motions.has(item) || !item.target.isConnected) continue
-        if (geometryObserver !== undefined) {
-          if (geometryTargets.get(item.target) === item) continue
-          forgetGeometry(item)
-          geometryTargets.set(item.target, item)
-          geometryObserver.observe(item.target)
-        } else {
-          const start = performance.now()
-          applyGeometry(item, item.target.getBoundingClientRect(), start)
-        }
-      }
-    })
-  }
   let submittedAt: number | undefined
   let submittedOrigin: DOMRect | undefined
   let submittedText = ''
@@ -465,18 +481,23 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   const done = (motion: FunnelMotion, finished: boolean): void => {
     clearHandoff(motion)
     motions.delete(motion)
-    pendingMeasurements.delete(motion)
-    forgetGeometry(motion)
     performanceCapture.settled(finished)
   }
   const sync = (): void => {
-    if (!allowed()) for (const motion of [...motions]) motion.stop()
+    if (!allowed()) {
+      for (const motion of [...motions]) motion.stop()
+      transcripts.dispose()
+      composerEntrance.dispose()
+    }
   }
   const unsubscribe = options.subscribe?.(sync)
   const begin = (bubble: HTMLElement, row: HTMLElement, recent: boolean): FunnelMotion | undefined => {
     if (!allowed()) return undefined
     const start = performance.now()
-    const motion = startMotion(bubble, row, done, transcripts, recent ? submittedOrigin : undefined)
+    const motion = startMotion(bubble, row, done, transcripts, recent ? submittedOrigin : undefined,
+      (at, updated) => {
+        performanceCapture.geometry(at, updated)
+      })
     performanceCapture.setup(start)
     if (motion !== undefined) {
       motions.add(motion)
@@ -485,13 +506,21 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     return motion
   }
   const adopt = (motion: FunnelMotion | undefined, bubble: HTMLElement): void => {
-    if (motion === undefined || !motions.has(motion)) return
+    if (motion === undefined) return
+    if (!motions.has(motion)) {
+      if (allowed()) {
+        motion.adopt(bubble)
+        const row = bubble.closest<HTMLElement>(ROW_SELECTOR)
+        if (row !== null) rowMotions.set(row, motion)
+      }
+      return
+    }
     clearHandoff(motion)
     if (allowed()) {
       // Hide the replacement before paint, but defer its layout read until the
       // frame boundary. Several Host commits can then share one measurement.
       motion.adopt(bubble)
-      measureLater(motion)
+      motion.prepareLanding()
       const row = bubble.closest<HTMLElement>(ROW_SELECTOR)
       if (row !== null) rowMotions.set(row, motion)
     }
@@ -508,9 +537,12 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
       const button = target.closest('button')
       if (button === null || !/发送|send/i.test(button.getAttribute('aria-label') ?? '')) return
     }
+    const gestureStart = performance.now()
     performanceCapture.begin()
+    queueMicrotask(() => performanceCapture.dispatched(gestureStart))
     if (allowed()) transcripts.capture()
     const card = target.closest<HTMLElement>('[data-composer-card]')
+    if (allowed()) composerEntrance.capture(card)
     const input = card?.querySelector<HTMLElement>('[data-composer-input]')
       ?? target.closest<HTMLElement>('[data-composer-input]')
     const inputBox = input?.getBoundingClientRect()
@@ -521,16 +553,19 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     submittedAt = Date.now()
     gestureHandled = false
     gestureMotion = undefined
+    performanceCapture.gesture(gestureStart)
   }
   document.addEventListener('keydown', onSendGesture, true)
   document.addEventListener('pointerdown', onSendGesture, true)
   const onScroll = (event: Event): void => {
+    const scrollStart = performance.now()
     transcripts.scroll(event)
     for (const motion of motions) {
       if (event.target === document || (event.target instanceof Element && event.target.contains(motion.flow))) {
-        measureLater(motion)
+        motion.prepareLanding()
       }
     }
+    performanceCapture.scroll(scrollStart)
   }
   document.addEventListener('scroll', onScroll, { capture: true, passive: true })
   document.addEventListener('wheel', transcripts.cancelForGesture, { capture: true, passive: true })
@@ -538,6 +573,8 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
 
   const observer = new MutationObserver(records => {
     const observerStart = performance.now()
+    if (allowed()) composerEntrance.reconcile()
+    else composerEntrance.dispose()
     const existingMotions = new Set(motions)
     const rows = new Set<HTMLElement>()
     const changedFlows = new Set<HTMLElement>()
@@ -556,13 +593,17 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
       if (!row.isConnected) continue
       // Completed rows can gain tool/attachment children. They cannot start a
       // new flight, so do not rescan their rich content for a painted bubble.
-      if (seenRows.has(row) && !motions.has(rowMotions.get(row)!)) continue
+      const previousMotion = rowMotions.get(row)
+      if (seenRows.has(row) && !motions.has(previousMotion!) && !previousMotion?.retainingLanding) continue
       const flow = row.closest<HTMLElement>('[data-chat-flow]')
       const bubble = paintedBubble(row)
       if (flow === null || bubble === undefined || flow.closest('[data-conversation-scroll]') === null) continue
       if (seenRows.has(row)) {
         const motion = rowMotions.get(row)
-        if (motion !== undefined && motion.target !== bubble) adopt(motion, bubble)
+        if (motion !== undefined) {
+          if (motion.target !== bubble || !motions.has(motion)) adopt(motion, bubble)
+          else motion.adopt(bubble)
+        }
         continue
       }
       seenRows.add(row)
@@ -618,10 +659,11 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     }
 
     for (const motion of [...motions]) {
-      if (!motion.flow.isConnected) { motion.stop(); continue }
+      if (!motion.port.isConnected || !motion.root.isConnected) { motion.stop(); continue }
       if (motion.target.isConnected) {
         clearHandoff(motion)
-        if (existingMotions.has(motion) && changedFlows.has(motion.flow)) measureLater(motion)
+        if (existingMotions.has(motion) && [...changedFlows].some(flow =>
+          flow.contains(motion.flow) || motion.flow.contains(flow))) motion.prepareLanding()
       } else if (!handoffTimers.has(motion)) {
         // Echo removal and durable insertion may arrive in separate commits.
         // Keep the same visual briefly so that the insertion can adopt it.
@@ -633,16 +675,16 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     }
     performanceCapture.mutation(observerStart)
   })
-  observer.observe(document.documentElement, { childList: true, subtree: true })
+  observer.observe(document.documentElement, {
+    childList: true, subtree: true,
+    attributes: true, attributeFilter: ['data-phase', 'data-content-phase', 'data-chat-motion', 'data-input-fold'],
+  })
 
   return () => {
     observer.disconnect()
-    geometryObserver?.disconnect()
-    geometryTargets.clear()
-    cancelAnimationFrame(measureFrame)
-    pendingMeasurements.clear()
     performanceCapture.dispose()
     transcripts.dispose()
+    composerEntrance.dispose()
     unsubscribe?.()
     document.removeEventListener('keydown', onSendGesture, true)
     document.removeEventListener('pointerdown', onSendGesture, true)

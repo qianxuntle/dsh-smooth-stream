@@ -52,6 +52,7 @@ export function apply(ctx: Context, config: Config): void {
       enabled: diagnosticsEnabled(),
       reports: diagnosticsEnabled() ? reports.map(report => ({
         ...report, frameMs: [...report.frameMs], longTaskMs: [...report.longTaskMs],
+        ...(report.callbackFrameMs === undefined ? {} : { callbackFrameMs: [...report.callbackFrameMs] }),
       })) : [],
       ...(diagnosticsEnabled() && runtime !== undefined ? { runtime } : {}),
     })

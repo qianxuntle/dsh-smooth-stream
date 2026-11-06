@@ -56,25 +56,27 @@ Host 和所有插件共享一个 DOM。样式必须由对应的组件包 ID 标�
 
 ## 气泡发送效果
 
-每次发送只有一个可见气泡和一个 Animation 对象，用同一条 520 ms 时间线将输入框的大小与位置过渡到正式消息气泡的大小与位置。视觉上改变位置、大小和圆角，全程保持不透明；实现中固定绘制盒的布局尺寸，仅动画 transform 和带圆角的 clip-path，不逐帧动画 width/height。文字按最终气泡宽度排版一次，随气泡一起移动。
+每次发送只有一个可见气泡和一个 Animation。发送手势先捕获输入区域的位置，临时消息出现后，同一个不透明视觉层停留在这个起点；临时消息及其时间/操作栏用 visibility 隐藏并保留布局占位。正式消息或 Host 已接收的 pending steering 挂载后，等待实际气泡位置、宽高及滚动位置连续两帧稳定，且 Host 的输入折叠/展开已经完成，再生成完整的 520 ms 曲线。不能把临时 echo 的窄气泡、折叠中间帧或预计会滚到的位置当成终点。
 
-发送时已有聊天记录也同步上移：发送手势前记录当前可见旧消息的位置，提交后补偿其布局位移，再与发送气泡共用起始时间、520 ms 时长和同一缓动曲线平滑归位。对旧消息行使用叠加的独立 translate，不覆盖平滑输出使用的 transform，不更改输出的 controlScroll 设置。只对当前可见旧消息建立位移效果，最多 64 行；不复制聊天记录，也不移动新插入的消息行或整个滚动容器，避免撑大滚动范围。发送期间后续的程序滚动仍补偿到原时间线；用户主动滚轮或触摸滚动时释放这段聊天区域补偿。空会话没有旧聊天记录时只播放气泡。
+动画起飞后，终点、关键帧和截止时间固定。消息节点替换只接管原生消息的隐藏与恢复；不改剩余曲线、不追加 120 ms 修正段、不延长到 760 ms，也不在 finish 时重新测量并补位。原来的 retarget 几何与飞行中的 IntersectionObserver 测量路径已移除。高度、位置和圆角使用同一进度逐渐收敛，高度不能提前停在最终值后只留下横向拉伸；宽度由同一弧线的左边缘推导，最终一帧准确匹配已确认的原生气泡尺寸。
 
-快照按 data-conversation-scroll 匹配，不能按最近的 data-chat-flow 匹配：真实 Host 在同一个滚动区域中有外层流和每个 Turn 的内层流，新发送会创建新的内层流。遍历旧消息时穿过 display:contents 的零尺寸 slot 及嵌套 flow，以实际绘制的锚定消息节点为动画目标，不能直接丢弃零尺寸包装节点的整个子树。每次发送的 transcript 指标记录 capturedRows、animatedRows、shiftedRows、maxShiftPx 和 scrollCorrections，用于确认实际捕获与播放，而不只检查组件是否已安装。
+绘制层挂在 documentElement 下，固定定位并使用严格 containment，不进入会话布局或撑高滚动范围。固定绘制盒只动画 transform 与带圆角的 clip-path，不逐帧动画 width/height。准备阶段文字按输入宽度显示；起飞前按正式气泡宽度排版，飞行中不重新换行，不另做文字横移或透明度动画。结束时在同一任务中恢复原生消息与时间/复制栏并移除视觉层。
 
-因此发送气泡自身仍是一种动画，已有聊天区域另有同步的整体位移效果；它们是同一次发送的两个协作部分。气泡落位时聊天区域也完成归位，不再只移动气泡外壳而让已有对话直接跳到新位置。
+准备终点期间，已有聊天记录以暂停在第零帧的位移效果保持原位置。Host 完成折叠、滚动或组件替换后，重新计算整组记录的共同位移；读取位置时扣除自身的暂停位移与滚动补偿，避免重复累加。起飞前把滚动基准改为当前实际 scrollTop，不能保留最初预计的尾部位置。随后继续使用这些 Animation，与气泡共享 startTime、520 ms 时长及缓动。只有准备阶段更新气泡几何，飞行期间普通 DOM 更新不重新测量气泡。
 
-绘制层挂在 documentElement 下，使用固定定位与严格 containment，避免参与会话滚动容器的布局、撑高其滚动范围，或在输入框起点被会话容器裁掉。滚动事件只在飞行期间标记目标需要测量，并复用同一帧的目标测量队列；没有额外的追赶动画。
+已有工具过程组（包括“已编辑”）、助手正文和时间栏作为一组移动，使用最后一条可见旧消息的共同位移。遍历 display:contents 的 slot 与内层 flow，选择实际绘制的外层组件，最多 64 个；嵌套工具 item 随父组移动，不重复叠加位移。Host 以相同 data-chat-anchor-key/data-chat-flow-key 替换过程组时，把已有关键帧和时间线交给新节点，不重新播放正文。快照按稳定的 data-conversation-scroll 匹配，当前消息的内层 flow 可以替换；外层聊天区域卸载时立即清理。
 
-原生气泡在飞行期间用 visibility 保留占位并隐藏，动画结束时在同一个任务中恢复原生气泡并移除副本。没有气泡淡出、正式气泡淡入、文字横移、换行闪烁或输入框下移等附加动画。
+准备阶段使用可用的 ScrollTimeline 抵消尚未完成的原生滚动，飞行阶段继续保留聊天记录对程序滚动的处理；不写 scrollTop、不更改平滑输出的 controlScroll 或 Host 的折叠规则。原生消息的滚动处理作用于正文与 data-clock="start" 操作栏的最近公共容器，避免正文和底部时间拆开。首次发送的 hero → active 输入框迁移继续使用原生可编辑卡片的平滑位移，不复制输入框。
 
-临时 echo 被正式消息替换时，沿用同一个 Animation 对象和原始截止时间，仅在目标几何发生变化时更新剩余关键帧。重复插入的消息行不会重新播放；echo 移除和正式消息插入分属两次提交时，最多保留 160 ms 的交接等待。会话卸载、禁用组件或切换为减少动态效果时，立即清理副本并恢复原生气泡的可见性。
+本地 echo 到正式消息之间最多保留五秒准备等待；消息被移除且 160 ms 内没有替代节点时释放。若消息没有确认或布局始终未稳定，清理暂停视觉层并恢复原生显示，不无限占用动画。准备中的 Host `[data-chat-motion="collapse"]`、`[data-chat-motion="reveal"]` 与 `[data-input-fold]` 才表示布局仍在变化；常驻的空值 `[data-chat-motion]` 只是启用范围，不能据此一直等待。禁用组件、减少动态效果或会话卸载时恢复所有可见性、will-change 并释放观察器与定时器。
 
-发送期间的 DOM 变化只标记目标需要测量，同一帧最多测量一次；正式气泡到达时先隐藏其绘制，再在帧边界测量，不在每批 MutationObserver 回调中同步读取布局。已经隐藏的气泡不重复写 visibility，已有消息的子树更新不重新扫描消息正文。
+后台诊断继续记录 geometryMs 与 keyframeUpdates。一次正常发送只在起飞前提交完整关键帧；这些计数不能当作桌面视觉验证。长记录收纳仍支持 display:contents 包装、保留离屏高度、优先保留最近两轮，不在发送动画中扫描全部历史。
 
-飞行中的目标几何通过 IntersectionObserver 提供的 boundingClientRect 获取，避免同步 getBoundingClientRect 迫使整段会话立即重排；只在缺少该浏览器 API 时退回帧边界同步测量。目标变化沿原始全局时间线叠加平滑的终点修正，修正的起止附加速度为零，不重新从缓动曲线起点加速。这样连续三次目标更新也不会造成三次缓动重启。诊断额外记录目标处理耗时 geometryMs 和实际关键帧更新次数 keyframeUpdates，不能把目标处理次数直接当作卡顿原因。
+只读桌面诊断使用 Playwright 连接已有窗口时，必须传入 `chromium.connectOverCDP(endpoint, { noDefaults: true })`。默认连接会向当前窗口写入浅色等媒体模拟，导致跟随系统的深色主题在采样期间被切换。不要用 `page.emulateMedia()` 更改用户窗口的主题；清理误写覆盖使用原生 CDP 的 `Emulation.setEmulatedMedia({ media: "", features: [] })`，恢复系统偏好，不改用户主题设置。
 
 发送阶段的性能采样由气泡组件独立负责。在 `smooth-bubble.config` 中设置 `diagnosticsEnabled: true`，从发送手势开始采样，记录首帧等待、气泡创建延迟、动画准备耗时、观察器耗时、目标测量次数、原始帧间隔与长任务时长。每次发送只在结束后上传一次，不包含消息或会话内容，不显示面板。通过 `/smooth-bubble` 通道的 `performance.read` 读取最近 20 次记录，`performance.write` 供 Client 提交；记录仅保存在 Host 内存，热重载后重新开始。此通道沿用设置 RPC 的连接权限，不依赖 Electron 的 Chromium CDP 端口。
+
+发送记录还包含 `gestureMs`（发送手势回调，包括聊天记录快照）、`scrollMs` / `maxScrollMs`（发送期间滚动回调）、`firstCallbackDelayMs`（实际进入首个 rAF 回调的延迟）、`maxCallbackLagMs` 与 `callbackFrameMs`（实际回调时间，不只使用浏览器提供的帧时间戳）。这些指标用于区分插件自身耗时和渲染主线程等待，复用已有采样时钟，不改变动画参数。 `eventDispatchMs` 在发送手势后的首个微任务计时，用于对比本插件回调与整段事件派发耗时；它不等同于单个 Host 函数耗时。runtime 的 `wallpaper` 字段仅记录激活类和两个画布的 ready 状态，不能单独证明壁纸可见或是卡顿根因。 `wallpaperRender` 接收壁纸每秒汇总的回调样本数、总耗时和最大耗时，仅衡量同步执行时间，不包含异步 GPU 执行；`outputWork` 最多保留 12 次超过 8ms 的输出帧任务，分开记录读取、模拟、写入耗时。长帧的 `beforeRenderMs`、`renderMs`、`beforeStyleMs` 划分浏览器渲染阶段，不能代替函数调用栈。
 
 Host 内部也可通过 Cordis 服务 `ctx.get('smoothBubbleDiagnostics').snapshot()` 读取相同快照，避免诊断脚本处理浏览器认证 Cookie。使用已启用的 Host Inspector 时，执行 `node scratch/notify-client-artifact.mjs --performance`；安装后执行 `--reconcile` 通过原生 HMR 队列重新解析运行插件，返回的 `warnings`、`pending` 以及各行 `state` 是 Host 层证据，不能代替真实发送采样或视觉验证。
 
