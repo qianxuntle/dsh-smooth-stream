@@ -182,6 +182,7 @@ export class SmoothStreamCardController {
     // profile already stored, and the card never writes it.
     return {
       thinkAutoExpand: DEFAULT_STREAM_SETTINGS.thinkAutoExpand,
+      diagnosticsEnabled: this.loadedDebug?.diagnosticsEnabled ?? false,
       ...this.baseValues(),
       ...this.debugValues(),
     }
@@ -233,6 +234,7 @@ export class SmoothStreamCardController {
         this.stagedBase = undefined
         if (combined) {
           this.loadedDebug = {
+            diagnosticsEnabled: this.loadedDebug?.diagnosticsEnabled ?? false,
             debugEnabled: debug.debugEnabled,
             tuning: { ...debug.debugTuning },
           }

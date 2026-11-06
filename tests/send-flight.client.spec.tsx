@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createSendFlight, type FlightBox } from '../components/smooth-stream/src/client/sendFlightGeometry.ts'
+import { createSendFlight, retargetSendFlight, type FlightBox } from '../components/smooth-bubble/src/client/sendFlightGeometry.ts'
 
 /**
  * A real 1280x900 DSH window, measured while sending a 770-character message:
@@ -22,6 +22,25 @@ function monotoneNonIncreasing(values: number[]): boolean {
 }
 
 describe('send flight width', () => {
+  it('keeps position and velocity through three destination updates on the original clock', () => {
+    let flight = createSendFlight(COMPOSER, SHORT_BUBBLE, COMPOSER.width)
+    for (const [index, at] of [0.2, 0.45, 0.7].entries()) {
+      const destination = { ...SHORT_BUBBLE, left: SHORT_BUBBLE.left - 10 * (index + 1),
+        right: SHORT_BUBBLE.right - 10 * (index + 1), top: SHORT_BUBBLE.top - 20 * (index + 1) }
+      const previous = flight
+      flight = retargetSendFlight(previous, at, destination)
+      const step = 1e-5
+      for (const key of ['x', 'y', 'width', 'height'] as const) {
+        expect(flight(at)[key]).toBeCloseTo(previous(at)[key], 8)
+        const oldVelocity = (previous(at + step)[key] - previous(at)[key]) / step
+        const newVelocity = (flight(at + step)[key] - flight(at)[key]) / step
+        expect(newVelocity).toBeCloseTo(oldVelocity, 1)
+      }
+      expect(flight(1)).toMatchObject({ x: destination.left, y: destination.top,
+        width: destination.width, height: destination.height })
+    }
+  })
+
   it('moves the visible top-left corner along the arc instead of the straight chord', () => {
     const from: FlightBox = { left: 440.5, top: 692, right: 1112.5, width: 672, height: 98 }
     const target: FlightBox = { left: 857.94, top: 600, right: 1096.5, width: 238.56, height: 42 }

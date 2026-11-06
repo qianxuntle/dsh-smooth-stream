@@ -108,6 +108,7 @@ export const streamSettingsSchema: Schema<StreamSettings> = Schema.object({
   thinkHeight: foldHeightSchema(DEFAULT_THINK_FOLD.height),
   turnFold: foldOverrideSchema(DEFAULT_TURN_FOLD),
   logarithmicFade: Schema.boolean().default(DEFAULT_STREAM_SETTINGS.logarithmicFade),
+  diagnosticsEnabled: Schema.boolean().default(DEFAULT_STREAM_SETTINGS.diagnosticsEnabled ?? false),
   debugEnabled: Schema.boolean().default(DEFAULT_STREAM_SETTINGS.debugEnabled),
   debugTuning: streamDebugTuningSchema,
 })
@@ -153,6 +154,7 @@ export const streamSettingsFields = {
   thinkHeight: volatileField(foldHeightSchema(DEFAULT_THINK_FOLD.height)),
   turnFold: volatileField(foldOverrideSchema(DEFAULT_TURN_FOLD)),
   logarithmicFade: volatileField(Schema.boolean().default(DEFAULT_STREAM_SETTINGS.logarithmicFade)),
+  diagnosticsEnabled: volatileField(Schema.boolean().default(DEFAULT_STREAM_SETTINGS.diagnosticsEnabled ?? false)),
   debugEnabled: volatileField(Schema.boolean().default(DEFAULT_STREAM_SETTINGS.debugEnabled)),
   debugTuning: volatileField(streamDebugTuningSchema),
 }

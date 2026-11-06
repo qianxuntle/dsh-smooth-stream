@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      dsh-smooth-bubble:
+        specifier: file:components/smooth-bubble
+        version: file:components/smooth-bubble(@deepseek-ai/cordis@4.0.1)(@deepseek-ai/schemastery@3.18.1)
       dsh-smooth-cursor:
         specifier: file:components/smooth-cursor
         version: file:components/smooth-cursor(@deepseek-ai/cordis@4.0.1)(@deepseek-ai/schemastery@3.18.1)
@@ -1394,6 +1397,12 @@ packages:
 
   dom-accessibility-api@0.5.16:
     resolution: {integrity: sha512-X7BJ2yElsnOJ30pZF4uIIDfBEVgF4XEBxL9Bxhy6dnrm5hkzqmsWHGTiHqRiITNhMyFLyAiWndIJP7Z1NTteDg==}
+
+  dsh-smooth-bubble@file:components/smooth-bubble:
+    resolution: {directory: components/smooth-bubble, type: directory}
+    peerDependencies:
+      '@deepseek-ai/cordis': ^4.0.1
+      '@deepseek-ai/schemastery': '*'
 
   dsh-smooth-cursor@file:components/smooth-cursor:
     resolution: {directory: components/smooth-cursor, type: directory}
@@ -3376,6 +3385,11 @@ snapshots:
       dequal: 2.0.3
 
   dom-accessibility-api@0.5.16: {}
+
+  dsh-smooth-bubble@file:components/smooth-bubble(@deepseek-ai/cordis@4.0.1)(@deepseek-ai/schemastery@3.18.1):
+    dependencies:
+      '@deepseek-ai/cordis': 4.0.1(@deepseek-ai/cordis-plugin-include@1.0.6)(@deepseek-ai/cordis-plugin-loader@1.0.2)
+      '@deepseek-ai/schemastery': 3.18.1
 
   dsh-smooth-cursor@file:components/smooth-cursor(@deepseek-ai/cordis@4.0.1)(@deepseek-ai/schemastery@3.18.1):
     dependencies:

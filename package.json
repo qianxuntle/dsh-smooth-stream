@@ -1,7 +1,7 @@
 {
   "name": "dsh-smooth-stream",
   "version": "0.8.3",
-  "description": "Independent smooth output and smooth caret components for DeepSeek Harness.",
+  "description": "Independent smooth output, caret, and message bubble components for DeepSeek Harness.",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@11.23.0",
@@ -70,7 +70,8 @@
   },
   "dependencies": {
     "dsh-smooth-output": "file:components/smooth-stream",
-    "dsh-smooth-cursor": "file:components/smooth-cursor"
+    "dsh-smooth-cursor": "file:components/smooth-cursor",
+    "dsh-smooth-bubble": "file:components/smooth-bubble"
   },
   "scripts": {
     "benchmark": "node scripts/run-stream-benchmark.mjs",
@@ -81,7 +82,7 @@
     "build": "tsdown",
     "dev:watch": "tsdown --watch",
     "host:sync": "pnpm build && node scripts/check-lib-fresh.mjs && pnpm check:externals",
-    "check:externals": "node scripts/check-external-exports.mjs && node scripts/check-external-exports.mjs --bundle components/smooth-cursor/lib/client.js",
+    "check:externals": "node scripts/check-external-exports.mjs && node scripts/check-external-exports.mjs --bundle components/smooth-cursor/lib/client.js && node scripts/check-external-exports.mjs --bundle components/smooth-bubble/lib/client.js",
     "probe:compat": "node scripts/probe-harness-compat.mjs",
     "build:repro": "esbuild repro/main.tsx --bundle --format=esm --platform=browser --loader:.css=local-css --alias:@deepseek-ai/dsh-client-runtime=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-runtime/client=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-ui-primitives=./repro/shims/primitives.tsx --outfile=repro/bundle.js",
     "build:stress": "esbuild repro/stress-120fps.tsx --bundle --format=esm --platform=browser --loader:.css=local-css --alias:@deepseek-ai/dsh-client-runtime=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-runtime/client=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-ui-primitives=./repro/shims/primitives.tsx --outfile=repro/stress-120fps.bundle.js",

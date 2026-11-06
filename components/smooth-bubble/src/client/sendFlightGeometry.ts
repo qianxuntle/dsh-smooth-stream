@@ -14,7 +14,6 @@
  */
 
 export const SEND_FLIGHT_MS = 520
-export const SEND_REVEAL_OFFSET = 0.86
 
 const ARC_SAMPLES = 400
 const TIMING = [0.35, 0.2, 0.5, 1] as const
@@ -41,6 +40,36 @@ interface Point { x: number; y: number }
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
+}
+
+/** A destination correction starts and ends at zero additional velocity. */
+export function sendRetargetProgress(time: number, start: number): number {
+  const u = clamp01((time - start) / Math.max(1e-6, 1 - start))
+  return u * u * (3 - 2 * u)
+}
+
+/** Keep the original flight clock and velocity when the Host moves its target. */
+export function retargetSendFlight(
+  previous: (time: number) => FlightSample,
+  start: number,
+  target: FlightBox,
+): (time: number) => FlightSample {
+  const end = previous(1)
+  const dx = target.left - end.x, dy = target.top - end.y
+  const dw = target.width - end.width, dh = target.height - end.height
+  return time => {
+    const sample = previous(time)
+    const correction = sendRetargetProgress(time, start)
+    return {
+      ...sample,
+      x: sample.x + dx * correction,
+      y: sample.y + dy * correction,
+      width: Math.max(0, sample.width + dw * correction),
+      height: Math.max(0, sample.height + dh * correction),
+      tx: sample.tx + (dx + dw) * (correction - 1),
+      ty: sample.ty + dy * (correction - 1),
+    }
+  }
 }
 
 /** Solve the same cubic-bezier timing function used by the demo. */

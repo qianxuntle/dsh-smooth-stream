@@ -2,7 +2,7 @@
   "name": "dsh-smooth-output",
   "version": "0.8.3",
   "private": true,
-  "description": "Smooth reply rendering, conversation scrolling, and message sending.",
+  "description": "Smooth reply rendering, conversation scrolling, and render diagnostics.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {

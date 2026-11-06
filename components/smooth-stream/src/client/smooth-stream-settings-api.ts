@@ -56,6 +56,7 @@ function debugSettingsView(value: unknown): StreamDebugSettingsView {
   const data = record(value)
   const tuning = record(data?.tuning)
   if (data === undefined
+    || (data.diagnosticsEnabled !== undefined && typeof data.diagnosticsEnabled !== 'boolean')
     || typeof data.debugEnabled !== 'boolean'
     || tuning === undefined
     || typeof tuning.revealScale !== 'number'
@@ -70,6 +71,7 @@ function debugSettingsView(value: unknown): StreamDebugSettingsView {
     throw new Error('dsh-smooth-stream: malformed debug settings response')
   }
   return {
+    diagnosticsEnabled: data.diagnosticsEnabled ?? false,
     debugEnabled: data.debugEnabled,
     tuning: tuning as unknown as StreamDebugTuning,
   }

@@ -121,6 +121,7 @@ export function apply(ctx: Context, config: Config): void {
       const debugView = (): StreamDebugSettingsView => {
         const resolved = scope.get()
         return {
+          diagnosticsEnabled: resolved.diagnosticsEnabled ?? false,
           debugEnabled: resolved.debugEnabled,
           tuning: { ...resolved.debugTuning },
         }

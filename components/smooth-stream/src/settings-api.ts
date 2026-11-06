@@ -47,6 +47,7 @@ export interface StreamSettingsView {
 
 /** Debug-only settings returned by the diagnostics RPC. */
 export interface StreamDebugSettingsView {
+  diagnosticsEnabled?: boolean
   debugEnabled: boolean
   tuning: import('./settings.ts').StreamDebugTuning
 }

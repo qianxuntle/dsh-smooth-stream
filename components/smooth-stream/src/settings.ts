@@ -129,6 +129,8 @@ export interface StreamSettings {
   turnFold: FoldOverride
   /** Logarithmic text fade for the answer and expanded thinking body. */
   logarithmicFade: boolean
+  /** Collect performance data in the background independently of the visible panel. */
+  diagnosticsEnabled?: boolean
   /** Whether the live renderer diagnostics panel is enabled. */
   debugEnabled: boolean
   /** Values edited by the diagnostics panel. */
@@ -147,6 +149,7 @@ export const DEFAULT_STREAM_SETTINGS: StreamSettings = {
   thinkHeight: DEFAULT_THINK_FOLD.height,
   turnFold: DEFAULT_TURN_FOLD,
   logarithmicFade: true,
+  diagnosticsEnabled: false,
   debugEnabled: false,
   debugTuning: DEFAULT_STREAM_DEBUG_TUNING,
 }

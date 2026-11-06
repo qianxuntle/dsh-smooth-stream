@@ -73,6 +73,8 @@ export function readNewestStreamMetric(): { producerComplete: boolean; backlog: 
 export interface DebugRuntimeState {
   available: boolean
   enabled: boolean
+  /** Collection may remain active while the panel is disabled. */
+  collecting?: boolean
   writable: boolean
   dirty: boolean
   status: 'loading' | 'ready' | 'unavailable'
@@ -166,6 +168,7 @@ const EMPTY_METRICS: DebugMetrics = {
 const INITIAL_STATE: DebugRuntimeState = {
   available: false,
   enabled: false,
+  collecting: false,
   writable: false,
   dirty: false,
   status: 'loading',
@@ -178,14 +181,25 @@ const streamMetrics = new Map<string, StreamMetric>()
 const followMetrics = new Map<HTMLElement, FollowMetric>()
 let actions: DebugSettingsActions | undefined
 let lastMetricPublish = 0
+let backgroundCollection = false
+const FRAME_HISTORY_SIZE = 4096
+const frameTimes = new Float64Array(FRAME_HISTORY_SIZE)
+const frameDeltas = new Float64Array(FRAME_HISTORY_SIZE)
+let frameCount = 0
+let frameIndex = 0
+let lastFrameTime = -Infinity
 
 function resetMetrics(): void {
+  frameCount = 0
+  frameIndex = 0
+  lastFrameTime = -Infinity
   streamMetrics.clear()
   followMetrics.clear()
   lastMetricPublish = 0
 }
 
 function resetRuntime(): void {
+  backgroundCollection = false
   actions = undefined
   resetMetrics()
   store.set({ ...INITIAL_STATE, metrics: EMPTY_METRICS })
@@ -266,14 +280,15 @@ export const debugRuntime = {
 
   /** Whether hot-path instrumentation should do any work. */
   isEnabled(): boolean {
-    return store.getSnapshot().enabled
+    const snapshot = store.getSnapshot()
+    return snapshot.collecting ?? snapshot.enabled
   },
 
   tuning(): StreamDebugTuning {
     return store.getSnapshot().tuning
   },
 
-  /** Production values remain untouched until the user explicitly enables diagnostics. */
+  /** Background collection does not apply the optional panel's tuning values. */
   activeTuning(): StreamDebugTuning {
     return store.getSnapshot().enabled ? store.getSnapshot().tuning : DEFAULT_STREAM_DEBUG_TUNING
   },
@@ -288,6 +303,7 @@ export const debugRuntime = {
 
   syncSettings(input: {
     available?: boolean
+    collecting?: boolean
     enabled: boolean
     writable: boolean
     dirty: boolean
@@ -300,15 +316,17 @@ export const debugRuntime = {
     // explicitly reports that the RPC is unavailable.
     const available = input.available ?? true
     const enabled = available && input.enabled
-    const availabilityChanged = current.available !== available
-    const enabledChanged = current.enabled !== enabled
-    if (availabilityChanged || enabledChanged) resetMetrics()
+    backgroundCollection = input.collecting ?? false
+    const collecting = enabled || backgroundCollection
+    const collectionChanged = (current.collecting ?? current.enabled) !== collecting
+    if (collectionChanged) resetMetrics()
     const tuning = input.tuning === undefined
       ? current.tuning
       : { ...DEFAULT_STREAM_DEBUG_TUNING, ...input.tuning }
     if (
       current.available === available
       && current.enabled === enabled
+      && current.collecting === collecting
       && current.writable === input.writable
       && current.dirty === input.dirty
       && current.status === input.status
@@ -318,28 +336,31 @@ export const debugRuntime = {
       ...current,
       available,
       enabled,
+      collecting,
       writable: input.writable,
       dirty: input.dirty,
       status: input.status,
       tuning,
-      metrics: availabilityChanged || enabledChanged || !enabled ? EMPTY_METRICS : current.metrics,
+      metrics: collectionChanged || !collecting ? EMPTY_METRICS : current.metrics,
     })
   },
 
   edit(patch: DebugSettingsPatch): void {
     const current = store.getSnapshot()
     const enabled = patch.debugEnabled ?? current.enabled
-    const enabledChanged = current.enabled !== enabled
-    if (enabledChanged) resetMetrics()
+    const collecting = enabled || backgroundCollection
+    const collectionChanged = (current.collecting ?? current.enabled) !== collecting
+    if (collectionChanged) resetMetrics()
     const tuning = patch.debugTuning === undefined
       ? current.tuning
       : { ...current.tuning, ...patch.debugTuning }
     store.set({
       ...current,
       enabled,
+      collecting,
       dirty: true,
       tuning,
-      metrics: enabledChanged || !enabled ? EMPTY_METRICS : current.metrics,
+      metrics: collectionChanged || !collecting ? EMPTY_METRICS : current.metrics,
     })
     actions?.edit({
       ...(patch.debugEnabled === undefined ? {} : { debugEnabled: patch.debugEnabled }),
@@ -371,6 +392,50 @@ export const debugRuntime = {
     if (metric === null) followMetrics.delete(port)
     else followMetrics.set(port, { ...metric, updatedAt: now() })
     publishMetrics(metric === null)
+  },
+
+  reportFrame(frameMs: number, timestamp: number): void {
+    if (!this.isEnabled() || !Number.isFinite(frameMs) || !Number.isFinite(timestamp)
+      || frameMs <= 0 || timestamp <= lastFrameTime) return
+    frameTimes[frameIndex] = timestamp
+    frameDeltas[frameIndex] = frameMs
+    frameIndex = (frameIndex + 1) % FRAME_HISTORY_SIZE
+    frameCount = Math.min(frameCount + 1, FRAME_HISTORY_SIZE)
+    lastFrameTime = timestamp
+  },
+
+  diagnosticsSnapshot() {
+    const state = store.getSnapshot()
+    const frames = Array.from({ length: frameCount }, (_, index) => {
+      const slot = (frameIndex - frameCount + index + FRAME_HISTORY_SIZE) % FRAME_HISTORY_SIZE
+      return { atMs: frameTimes[slot]!, frameMs: frameDeltas[slot]! }
+    })
+    const sorted = frames.map(frame => frame.frameMs).sort((left, right) => left - right)
+    const meanMs = frames.reduce((sum, frame) => sum + frame.frameMs, 0) / (frameCount || 1)
+    return {
+      collecting: state.collecting ?? state.enabled,
+      panelVisible: state.enabled,
+      metrics: { ...state.metrics },
+      frames,
+      summary: {
+        samples: frameCount,
+        meanFps: frameCount === 0 ? null : 1000 / meanMs,
+        p95FrameMs: sorted[Math.max(0, Math.ceil(frameCount * 0.95) - 1)] ?? null,
+        maxFrameMs: sorted.at(-1) ?? null,
+      },
+    }
+  },
+
+  exposeDiagnostics(target: object = globalThis): () => void {
+    const key = '__DSH_SMOOTH_STREAM_DIAGNOSTICS__'
+    const previous = Object.getOwnPropertyDescriptor(target, key)
+    const probe = Object.freeze({ snapshot: () => this.diagnosticsSnapshot() })
+    Object.defineProperty(target, key, { configurable: true, value: probe })
+    return () => {
+      if (Reflect.get(target, key) !== probe) return
+      if (previous === undefined) Reflect.deleteProperty(target, key)
+      else Object.defineProperty(target, key, previous)
+    }
   },
 
   reportFps(fps: number, frameMs: number, degraded: boolean): void {

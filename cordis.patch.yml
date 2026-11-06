@@ -12,3 +12,5 @@
         controlScroll: false
     - id: smooth-cursor
       name: dsh-smooth-cursor
+    - id: smooth-bubble
+      name: dsh-smooth-bubble

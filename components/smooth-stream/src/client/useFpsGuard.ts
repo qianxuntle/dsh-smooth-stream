@@ -41,7 +41,9 @@ export function useFpsGuard(active: boolean): {
         fps.lastMs = now
         return true
       }
-      const delta = Math.min(MAX_FRAME_MS, Math.max(1, now - fps.lastMs))
+      const rawDelta = Math.max(1, now - fps.lastMs)
+      debugRuntime.reportFrame(rawDelta, now)
+      const delta = Math.min(MAX_FRAME_MS, rawDelta)
       fps.lastMs = now
       fps.emaMs = fps.emaMs === 0 ? delta : fps.emaMs + FPS_ALPHA * (delta - fps.emaMs)
       const currentFps = 1000 / fps.emaMs

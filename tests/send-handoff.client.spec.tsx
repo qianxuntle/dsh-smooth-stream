@@ -1,60 +1,81 @@
-import { describe, expect, it } from 'vitest'
-import { SEND_REVEAL_OFFSET } from '../components/smooth-stream/src/client/sendFlightGeometry.ts'
-import { ghostOpacityAt, revealFrames } from '../components/smooth-stream/src/client/smoothMessageSend.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createSendScene, flushMutations } from './helpers/send-scene.ts'
 
-/**
- * The tail of the send flight: the capsule has to hand the message over to the
- * native bubble without a visible step.
- *
- * A hard cut (capsule opaque to the final frame, then removed) is only seamless
- * when the two are pixel-identical; any residue turns it into the bubble snapping
- * into place right after the flight appeared to finish.
- */
+let scene: ReturnType<typeof createSendScene> | undefined
+afterEach(() => {
+  scene?.dispose()
+  scene = undefined
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+  document.body.innerHTML = ''
+})
 
-/** What the user actually sees where the two overlap. */
-function composite(ghost: number, bubble: number): number {
-  return 1 - (1 - ghost) * (1 - bubble)
-}
-
-function opacityAt(frames: Keyframe[], offset: number): number {
-  const found = frames.find(frame => frame.offset === offset)
-  expect(found, `no frame at offset ${offset}`).toBeDefined()
-  return found!.opacity as number
-}
-
-describe('send flight handoff', () => {
-  it('keeps the capsule opaque until the bubble starts appearing', () => {
-    expect(ghostOpacityAt(0, 0)).toBe(1)
-    expect(ghostOpacityAt(SEND_REVEAL_OFFSET, 0)).toBe(1)
-    expect(ghostOpacityAt(0.93, 0)).toBeCloseTo(0.5, 2)
-    // Fully dissolved exactly when the flight ends, so removing the ghost on the
-    // finish event cannot change a single pixel.
-    expect(ghostOpacityAt(1, 0)).toBe(0)
+describe('single visual handoff', () => {
+  it('reveals the native bubble atomically when the opaque flight finishes', async () => {
+    scene = createSendScene()
+    const echo = await scene.add('echo')
+    expect(echo.bubble!.style.visibility).toBe('hidden')
+    expect((scene.calls[0]!.element as HTMLElement).style.opacity).toBe('1')
+    scene.finish()
+    expect(echo.bubble!.style.visibility).toBe('')
+    expect(document.querySelector('[data-smooth-send-layer]')).toBeNull()
+    expect(scene.calls).toHaveLength(1)
   })
 
-  it('never dims what the user sees while the two overlap', () => {
-    for (let i = 0; i <= 200; i++) {
-      const t = i / 200
-      const ghost = ghostOpacityAt(t, 0)
-      const bubble = t < SEND_REVEAL_OFFSET ? 0 : 1
-      // A crossfade would dip to 0.75 here; both layers must never add up to less
-      // than the capsule alone.
-      expect(composite(ghost, bubble)).toBeCloseTo(1, 6)
-    }
+  it('keeps one visual across separate echo removal and durable insertion commits', async () => {
+    vi.useFakeTimers()
+    scene = createSendScene()
+    const echo = await scene.add('echo')
+    echo.row.remove()
+    await flushMutations()
+    await vi.advanceTimersByTimeAsync(40)
+    expect(document.querySelectorAll('[data-smooth-funnel-visual]')).toHaveLength(1)
+    const durable = await scene.add('user')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(scene.calls).toHaveLength(1)
+    expect(scene.calls[0]!.cancel).not.toHaveBeenCalled()
+    expect(durable.bubble!.style.visibility).toBe('hidden')
+    scene.finish()
+    expect(durable.bubble!.style.visibility).toBe('')
   })
 
-  it('reveals the bubble as a step, not a ramp, under the opaque capsule', () => {
-    const frames = revealFrames(0)
-    expect(frames[0]!.opacity).toBe(0)
-    expect(opacityAt(frames, SEND_REVEAL_OFFSET)).toBe(0)
-    expect(frames[frames.length - 1]!.opacity).toBe(1)
+  it('does not replay a flight whose echo already finished before acknowledgement', async () => {
+    scene = createSendScene()
+    const echo = await scene.add('echo')
+    scene.finish()
+    echo.row.remove()
+    const durable = await scene.add('user')
+    expect(scene.calls).toHaveLength(1)
+    expect(durable.bubble!.style.visibility).toBe('')
+    expect(document.querySelector('[data-smooth-funnel-visual]')).toBeNull()
   })
 
-  it('continues an interrupted flight instead of flashing back to opaque', () => {
-    // A retarget mid-dissolve resumes from the opacity already reached.
-    expect(ghostOpacityAt(0, 0.93)).toBeCloseTo(0.5, 2)
-    expect(ghostOpacityAt(1, 0.93)).toBe(0)
-    // A retarget past the reveal point leaves the bubble already opaque.
-    expect(revealFrames(0.93)[0]!.opacity).toBe(1)
+  it('continues acknowledgement without measuring a composer that was unmounted', async () => {
+    scene = createSendScene()
+    const echo = await scene.add('echo')
+    scene.card.remove()
+    echo.row.remove()
+    await scene.add('user')
+    expect(scene.calls).toHaveLength(1)
+    expect(document.querySelectorAll('[data-smooth-funnel-visual]')).toHaveLength(1)
+  })
+
+  it('cleans an abandoned echo after the bounded handoff grace period', async () => {
+    vi.useFakeTimers()
+    scene = createSendScene()
+    const echo = await scene.add('echo')
+    echo.row.remove()
+    await flushMutations()
+    await vi.advanceTimersByTimeAsync(161)
+    expect(document.querySelector('[data-smooth-funnel-visual]')).toBeNull()
+    expect(echo.bubble!.style.visibility).toBe('')
+  })
+
+  it('stops immediately when the whole conversation unmounts', async () => {
+    scene = createSendScene()
+    await scene.add('echo')
+    scene.flow.remove()
+    await flushMutations()
+    expect(document.querySelector('[data-smooth-funnel-visual]')).toBeNull()
   })
 })

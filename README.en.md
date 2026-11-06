@@ -1,5 +1,7 @@
 # dsh-smooth-stream
 
+The local bundle contains three native components with independent switches and settings: Smooth Output (`dsh-smooth-output`), Smooth Caret (`dsh-smooth-cursor`), and Smooth Bubbles (`dsh-smooth-bubble`). Message-send animations belong to Smooth Bubbles; turning output smoothing off keeps the bubble and caret components available. See [component layout and migration](docs/components.md).
+
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
 > Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.
 

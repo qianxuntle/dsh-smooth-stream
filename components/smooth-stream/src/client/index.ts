@@ -13,7 +13,6 @@ import { wrapFollowNodeView, type FollowWrapProps } from './TypewriterToolNodeVi
 import { SmoothStreamCard } from './SmoothStreamCard.tsx'
 import { SmoothStreamPluginsPage } from './SmoothStreamPluginsPage.tsx'
 // Fork features kept across the upstream merge (upstream has none of these).
-import { installSmoothMessageSend } from './smoothMessageSend.ts'
 import { installTableHoverStability } from './tableHoverStability.ts'
 import { installLongTranscriptContainment } from './longTranscriptContainment.ts'
 import { installChatFlowStyleIsolation } from './chatFlowStyleIsolation.ts'
@@ -275,6 +274,7 @@ class SettingsCell {
       && next.thinkHeight === this.value.thinkHeight
       && next.turnFold === this.value.turnFold
       && next.logarithmicFade === this.value.logarithmicFade
+      && next.diagnosticsEnabled === this.value.diagnosticsEnabled
       && next.debugEnabled === this.value.debugEnabled
       && next.debugTuning === this.value.debugTuning
     ) return
@@ -320,6 +320,7 @@ class SettingsCell {
 export function apply(ctx: ClientContext): void {
   const config = readBootConfig()
   const settings = new SettingsCell()
+  ctx.effect(() => debugRuntime.exposeDiagnostics(), 'dsh-smooth-output: background diagnostics access')
   const useControlScroll = (): boolean => useSyncExternalStore(
     settings.subscribe,
     () => settings.getSnapshot().controlScroll,
@@ -417,6 +418,7 @@ export function apply(ctx: ClientContext): void {
       debugRuntime.syncSettings({
         available: snapshot.debugAvailable,
         enabled: snapshot.debugEnabled,
+        collecting: card.values().diagnosticsEnabled ?? false,
         writable: snapshot.writable && !snapshot.saving,
         dirty: snapshot.dirty,
         status: snapshot.status,
@@ -631,14 +633,6 @@ export function apply(ctx: ClientContext): void {
     }
   })
 
-  ctx.effect(
-    () => installSmoothMessageSend({
-      enabled: () => settings.getSnapshot().enabled,
-      motionPreference: () => settings.getSnapshot().motionPreference,
-      subscribe: settings.subscribe,
-    }),
-    'dsh-smooth-stream: smooth message send',
-  )
   ctx.effect(installTableHoverStability, 'dsh-smooth-stream: stable table hover geometry')
   ctx.effect(installLongTranscriptContainment, 'dsh-smooth-stream: long transcript containment')
   ctx.effect(installChatFlowStyleIsolation, 'dsh-smooth-output: chat flow style isolation')

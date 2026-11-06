@@ -123,7 +123,7 @@ function clientBundle(packageId: string, directory: string, entry: string): User
 
 export default defineConfig([
   nodeLibrary,
-  ...['smooth-stream', 'smooth-cursor'].map(component => ({
+  ...['smooth-stream', 'smooth-cursor', 'smooth-bubble'].map(component => ({
     ...nodeLibrary,
     name: component,
     entry: { index: `components/${component}/src/index.ts` },
@@ -131,4 +131,5 @@ export default defineConfig([
   })),
   clientBundle('dsh-smooth-output', 'components/smooth-stream', 'index.ts'),
   clientBundle('dsh-smooth-cursor', 'components/smooth-cursor', 'index.tsx'),
+  clientBundle('dsh-smooth-bubble', 'components/smooth-bubble', 'index.tsx'),
 ])

@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-`src/index.ts` is the bundle-only entry. Independent output and cursor packages live in `components/smooth-stream/` and `components/smooth-cursor/`, each with Host logic in `src/`, browser code in `src/client/`, and its own `lib/` output. Keep component entry points small and do not import one component's implementation from the other. Shared Host helpers live in `shared/`. Tests in `tests/` distinguish browser and host behavior with names such as `stream.client.spec.tsx` and `settings.host.spec.tsx`.
+`src/index.ts` is the bundle-only entry. Independent output, cursor, and bubble packages live in `components/smooth-stream/`, `components/smooth-cursor/`, and `components/smooth-bubble/`, each with Host logic in `src/`, browser code in `src/client/`, and its own `lib/` output. Keep component entry points small and do not import another component's implementation. Message-send animation and flight geometry belong only to `smooth-bubble`; output diagnostics remain in `smooth-stream`. Shared Host helpers live in `shared/`. Tests in `tests/` distinguish browser and host behavior with names such as `stream.client.spec.tsx` and `settings.host.spec.tsx`.
 
 `benchmarks/` and `scripts/run-stream-benchmark.mjs` hold the stream benchmark. `repro/` is a standalone browser reproduction; `docs/` contains the site and media. `lib/` and `repro/bundle.js` are generated. Harness contracts are documented at `../deepseek-harness/docs/`; reference that sibling directory instead of duplicating its guidance or using an absolute path.
 

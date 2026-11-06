@@ -1,4 +1,4 @@
-import { installSmoothMessageSend } from '../components/smooth-stream/src/client/smoothMessageSend.ts'
+import { installSmoothMessageSend } from '../components/smooth-bubble/src/client/smoothMessageSend.ts'
 
 const flow = document.querySelector<HTMLElement>('[data-chat-flow]')!
 const port = document.querySelector<HTMLElement>('[data-conversation-scroll]')!
@@ -62,19 +62,12 @@ function sample(): void {
   const bubble = last?.querySelector<HTMLElement>('.host_bubble')
   const ghost = document.querySelector<HTMLElement>('[data-smooth-funnel-visual]')
   const painted = ghost ?? bubble
-  // The capsule clip animates every edge now, so read the left inset out of the
-  // whole `inset(...)` body instead of expecting a single-sided clip.
-  const clipBody = ghost === null ? ''
-    : (getComputedStyle(ghost).clipPath.match(/inset\(([^)]*)\)/)?.[1] ?? '')
-  const clipLeft = Number.parseFloat(clipBody.split(/\s+/)
-    .filter(part => part !== '' && part !== 'round')[3] ?? '0') || 0
   samples.push({
     t: performance.now(),
     count: rows.length,
     kind: last === null ? null : last.hasAttribute('data-submission-echo') ? 'echo' : 'user',
     top: painted?.getBoundingClientRect().top ?? null,
-    width: ghost === null ? bubble?.getBoundingClientRect().width ?? null
-      : Math.max(0, Number.parseFloat(ghost.style.width) - clipLeft),
+    width: painted?.getBoundingClientRect().width ?? null,
     stackWidth: last?.querySelector<HTMLElement>('.host_userStack')?.getBoundingClientRect().width ?? null,
     flowTop: flow.getBoundingClientRect().top,
     composerTop: document.querySelector<HTMLElement>('[data-composer-card]')?.getBoundingClientRect().top ?? null,

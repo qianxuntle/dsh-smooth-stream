@@ -194,6 +194,7 @@ describe('smooth-stream host settings', () => {
     expect(debugInitial).toEqual({
       ok: true,
       value: {
+        diagnosticsEnabled: DEFAULT_STREAM_SETTINGS.diagnosticsEnabled,
         debugEnabled: DEFAULT_STREAM_SETTINGS.debugEnabled,
         tuning: DEFAULT_STREAM_SETTINGS.debugTuning,
       },

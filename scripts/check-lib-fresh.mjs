@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-for (const component of ['smooth-stream', 'smooth-cursor']) {
+for (const component of ['smooth-stream', 'smooth-cursor', 'smooth-bubble']) {
   const directory = join(root, 'components', component)
   const sourceDirectory = join(directory, 'src')
   const newestSource = Math.max(
@@ -35,4 +35,4 @@ for (const component of ['smooth-stream', 'smooth-cursor']) {
     }
   }
 }
-if (!process.exitCode) console.log('✓ Both component bundles are fresh.')
+if (!process.exitCode) console.log('✓ All component bundles are fresh.')
