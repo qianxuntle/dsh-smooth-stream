@@ -75,7 +75,12 @@ export function installLongTranscriptContainment(): () => void {
     const turns = [...new Set(rows.map(row => row.getAttribute('data-chat-turn')))]
     const liveTurns = new Set(turns.slice(-KEEP_LIVE_TURNS))
     const retained = new Set(rows.filter(row => !liveTurns.has(row.getAttribute('data-chat-turn'))))
-    if (turns.length < MIN_TURNS) retained.clear()
+    const scroller = flow.closest<HTMLElement>('[data-conversation-scroll]')
+    // A few very large replies can cost more than many short turns. Keep the
+    // latest two turns live, but also contain history once it spans five pages.
+    const tallHistory = turns.length > KEEP_LIVE_TURNS && scroller !== null
+      && scroller.scrollHeight > scroller.clientHeight * 5
+    if (turns.length < MIN_TURNS && !tallHistory) retained.clear()
 
     for (const row of styled.keys()) {
       if (!retained.has(row)) restore(row)
@@ -84,7 +89,6 @@ export function installLongTranscriptContainment(): () => void {
     // Read all sizes before writing styles so activation needs one layout pass.
     const incoming = [...retained].filter(row => !styled.has(row))
     const rects = incoming.map(row => row.getBoundingClientRect())
-    const scroller = flow.closest<HTMLElement>('[data-conversation-scroll]')
     const port = scroller?.getBoundingClientRect()
     incoming.forEach((row, index) => {
       const rect = rects[index]
@@ -129,7 +133,9 @@ export function installLongTranscriptContainment(): () => void {
     rowsRoot = nextRows
     if (flow === null || typeof MutationObserver === 'undefined') return
     const scroller = flow.closest<HTMLElement>('[data-conversation-scroll]')
-    if (rowsRoot === flow && scroller !== null && typeof IntersectionObserver !== 'undefined') {
+    // The Host now puts rows in a display:contents slot. Its children still
+    // have ordinary row boxes and need the same offscreen expansion policy.
+    if (scroller !== null && typeof IntersectionObserver !== 'undefined') {
       nearby = new IntersectionObserver(entries => {
         for (const entry of entries) {
           const row = entry.target as HTMLElement

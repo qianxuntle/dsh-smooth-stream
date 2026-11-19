@@ -22,6 +22,8 @@
  * the same frame" invariant without giving up a same-reveal measurement.
  */
 
+import { debugRuntime } from './debugRuntime.ts'
+
 export interface FrameTask {
   readonly id: string
   /** Called if any task marked layout as dirty during the frame cycle. */
@@ -118,20 +120,35 @@ export class FrameCoordinator {
       const dtMs = Math.max(1, Math.min(frameIntervalMs, 100))
       this.lastTs = now
 
+      const profiling = debugRuntime.isEnabled()
+      const workStart = profiling ? performance.now() : 0
       // 1. Read phase (only when some task declared layout dirty).
       if (this.layoutDirty) {
         this.layoutDirty = false
         for (const task of this.tasks.values()) task.onRead?.(now)
       }
+      const readEnd = profiling ? performance.now() : 0
 
       // 2. Simulate phase (pacing step, spring, lag, bucket math).
       let anyActive = false
       for (const task of this.tasks.values()) {
         if (task.onSimulate?.(dtMs, now) === true) anyActive = true
       }
+      const simulateEnd = profiling ? performance.now() : 0
 
       // 3. Write phase (transforms, text nodes, CSS variables, scrollTop).
       for (const task of this.tasks.values()) task.onWrite?.(now)
+      if (profiling) {
+        const workEnd = performance.now()
+        if (workEnd - workStart >= 8) {
+          const name = 'dsh-smooth-output-work'
+          performance.measure(name, { start: workStart, end: workEnd, detail: {
+            readMs: readEnd - workStart, simulateMs: simulateEnd - readEnd,
+            writeMs: workEnd - simulateEnd, tasks: this.tasks.size,
+          } })
+          performance.clearMeasures(name)
+        }
+      }
 
       // Stay armed while a task is active, while a pending read is owed, or
       // while callers keep the clock explicitly running.

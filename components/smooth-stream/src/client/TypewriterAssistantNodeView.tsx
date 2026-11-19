@@ -466,6 +466,7 @@ function isTrailingWhitespace(code: number): boolean {
 // Preview only: the body always retains every source code unit for selection.
 const THINK_SUMMARY_CHARS = 320
 const THINK_CHUNK_CHARS = 2048
+const THINK_BIDI_PATTERN = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u202a-\u202e\u2066-\u2069]/u
 
 function firstLine(text: string): string {
   const preview = text.slice(0, THINK_SUMMARY_CHARS)
@@ -487,8 +488,9 @@ interface ThinkingChunks {
   source: string
   end: number
   chunks: readonly ThinkingChunk[]
+  hasBidi: boolean
 }
-const emptyThinkingChunks = (): ThinkingChunks => ({ source: '', end: 0, chunks: [] })
+const emptyThinkingChunks = (): ThinkingChunks => ({ source: '', end: 0, chunks: [], hasBidi: false })
 
 const FrozenThinkingChunks = memo(function FrozenThinkingChunks({ chunks }: { chunks: readonly ThinkingChunk[] }) {
   return <>{chunks.map((chunk, index) => (
@@ -506,7 +508,7 @@ function measuredThinkingBoundaries(node: Text, text: string): number[] | null {
   // A new block is also a new bidi paragraph. Line geometry alone cannot prove
   // equivalent bidi resolution across it, so retain inline layout for RTL and
   // explicit bidi controls rather than silently change their presentation.
-  if (/[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u202a-\u202e\u2066-\u2069]/u.test(text)) return null
+  if (THINK_BIDI_PATTERN.test(text)) return null
   const range = node.ownerDocument.createRange()
   if (typeof range.getBoundingClientRect !== 'function') return null
   const topAt = (offset: number): number | null => {
@@ -550,8 +552,13 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
   const tailRef = useRef<HTMLSpanElement>(null)
   const [frozen, setFrozen] = useState<ThinkingChunks>(emptyThinkingChunks)
   const [layoutRevision, setLayoutRevision] = useState(0)
-  const bidiParagraph = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u202a-\u202e\u2066-\u2069]/u.test(shown)
-  const append = shown.startsWith(frozen.source)
+  const extendsFrozenSource = shown.startsWith(frozen.source)
+  // Only the new tail can introduce bidi characters after an append. Retain the
+  // full-prefix check so corrections (including equal-length edits) still reset.
+  const bidiParagraph = extendsFrozenSource
+    ? frozen.hasBidi || THINK_BIDI_PATTERN.test(shown.slice(frozen.source.length))
+    : THINK_BIDI_PATTERN.test(shown)
+  const append = extendsFrozenSource
     && (!bidiParagraph || !frozen.chunks.some(chunk => chunk.isolated))
   const next = append ? frozen : emptyThinkingChunks()
   // Corrections, including equal-length replacements, must not paint old text.
@@ -618,7 +625,7 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
       start = end
     }
     // Exactly one write, after every geometry read has completed.
-    setFrozen({ source: shown, end: next.end + start, chunks })
+    setFrozen({ source: shown, end: next.end + start, chunks, hasBidi: bidiParagraph })
   }, [shown, next, layoutRevision])
 
   return <><FrozenThinkingChunks chunks={next.chunks} /><span ref={tailRef}>{shown.slice(next.end)}</span></>
