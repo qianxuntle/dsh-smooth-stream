@@ -23,8 +23,8 @@ benchmarks/results/
 .gtoffice/
 skills-lock.json
 
-# Local build snapshots and scratch probes (never committed).
+# Local build snapshots and new scratch probes; keep existing tracked tooling.
 lib.bak-*/
 .tmp-probe/
-scratch/*.bundle.js
+/scratch/
 
