@@ -10,6 +10,7 @@ import { useSmoothStreamContent, type StreamSmoothingPreset } from './useSmoothS
 import { useFpsGuard } from './useFpsGuard.ts'
 import { useLogarithmicFade } from './useLogarithmicFade.ts'
 import { useDecoupledMarkdown } from './useDecoupledMarkdown.ts'
+import { thinkTailFrame } from './thinkTailGlide.ts'
 import { FollowHost } from './FollowHost.tsx'
 import { DEFAULT_STREAM_CONFIG, type StreamMode } from '../config.ts'
 import {
@@ -706,6 +707,9 @@ function AnimatedReasoning({
   const fadeSpeedRef = followSpeedCpsRef ?? localFadeSpeedRef
   const userScrolledRef = useRef(false)
   const rafIdRef = useRef(0)
+  // Carried across commits on purpose: the tail glide is velocity-fed, and the
+  // smoothed growth rate has to survive the effect re-running for every commit.
+  const tailGlideRef = useRef({ lastMs: 0, velocity: 0, scrollHeight: 0 })
   // Latest "the live stream still owns this scroller" state. Tracked on every
   // render so the queued frame can re-read it: a stop or a collapse landing
   // between scheduling and the frame must not move the viewport.
@@ -876,20 +880,31 @@ function AnimatedReasoning({
     if (!running || !expanded || userScrolledRef.current) return
     const el = thinkBodyRef.current
     if (el === null) return
-    if (rafIdRef.current === 0) {
-      rafIdRef.current = requestAnimationFrame(() => {
-        rafIdRef.current = 0
-        // Re-checked at frame time: the stream may have stopped, the block may
-        // have collapsed, or the user may have scrolled since scheduling. A
-        // queued frame never steals the position back.
-        if (!followActiveRef.current || userScrolledRef.current || el === null) return
-        const delta = el.scrollHeight - el.scrollTop - el.clientHeight
-        if (delta > 2) {
-          el.scrollTop = Number.MAX_SAFE_INTEGER
-        }
-      })
+    // One glide serves every commit that lands while it runs: the loop re-reads
+    // the tail each frame, so a burst raises the target without restarting it.
+    if (rafIdRef.current !== 0) return
+    const glideToTail = (now: number): void => {
+      rafIdRef.current = 0
+      // Re-checked at frame time: the stream may have stopped, the block may
+      // have collapsed, or the user may have scrolled since scheduling. A
+      // queued frame never steals the position back.
+      if (!followActiveRef.current || userScrolledRef.current) return
+      const frame = thinkTailFrame(tailGlideRef.current, {
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        reduced,
+      }, now)
+      tailGlideRef.current = {
+        lastMs: frame.lastMs,
+        velocity: frame.velocity,
+        scrollHeight: frame.scrollHeight,
+      }
+      if (frame.write !== null) el.scrollTop = frame.write
+      if (frame.again) rafIdRef.current = requestAnimationFrame(glideToTail)
     }
-  }, [running, expanded, shown])
+    rafIdRef.current = requestAnimationFrame(glideToTail)
+  }, [running, expanded, shown, reduced])
 
   useEffect(() => {
     return () => {
@@ -919,7 +934,15 @@ function AnimatedReasoning({
     const onPointerUp = () => {
       isPointerDown = false
     }
+    // The capped box is a window onto the reasoning, so text riding under its
+    // top edge dissolves instead of being sliced by the boundary. Gated on the
+    // scroll position: at rest the first line has to stay fully legible.
+    const syncTopFade = () => {
+      if (el.scrollTop > 1) el.dataset.scrolled = ''
+      else delete el.dataset.scrolled
+    }
     const onScroll = () => {
+      syncTopFade()
       const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 30
       if (atBottom) {
         userScrolledRef.current = false
@@ -927,6 +950,8 @@ function AnimatedReasoning({
         userScrolledRef.current = true
       }
     }
+    // The body can mount already scrolled (auto-follow pins it to the bottom).
+    syncTopFade()
     el.addEventListener('wheel', onWheel, { passive: true })
     el.addEventListener('pointerdown', onPointerDown, { passive: true })
     window.addEventListener('pointerup', onPointerUp, { passive: true })
@@ -939,7 +964,7 @@ function AnimatedReasoning({
       window.removeEventListener('pointercancel', onPointerUp)
       el.removeEventListener('scroll', onScroll)
     }
-  }, [])
+  }, [expanded])
 
   useEffect(() => {
     const element = summaryRef.current

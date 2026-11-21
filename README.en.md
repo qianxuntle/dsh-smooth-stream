@@ -3,7 +3,7 @@
 The local bundle contains three native components with independent switches and settings: Smooth Output (`dsh-smooth-output`), Smooth Caret (`dsh-smooth-cursor`), and Smooth Bubbles (`dsh-smooth-bubble`). Message-send animations belong to Smooth Bubbles; turning output smoothing off keeps the bubble and caret components available. See [component layout and migration](docs/components.md).
 
 > **Transform jumpy AI outputs into a calm, teleprompter-smooth reading experience.**  
-> Physics-based stream rendering and zero-reflow viewport tracking for the DeepSeek Harness (`dsh`) Web UI.
+> Physics-based stream rendering and compositor-compensated viewport tracking for the DeepSeek Harness (`dsh`) Web UI.
 
 English · [中文](README.md) · [Homepage](https://laplace-bit.github.io/dsh-smooth-stream/) · [How It Works](https://laplace-bit.github.io/dsh-smooth-stream/how-it-works.html) · [npm](https://www.npmjs.com/package/dsh-smooth-stream)
 
@@ -43,23 +43,23 @@ Traditional chat UIs bind DOM rendering and scrolling directly to arrival events
           │ Fractional character debt integration                             │ 2nd-order damped spring (k=130, c=24)
           ▼                                                                   ▼
  [ Progressive DOM Reveal ] ────────────────────────────────────────► [ GPU Compositor Transform ]
-  (Per-frame visual delta ≤ 8px)                                       (Zero Reflow / Pure Composite)
+  (Characters revealed per frame budget)                                (Transform compensates visual lag)
 ```
 
 ### 1. Dynamic Adaptive Reveal Engine
 - **Fractional character debt**: Evaluates reveal velocity from current backlog ($v = 90 + \text{backlog}^{1.25} \times P$). Leisurely when arrival is slow; accelerates smoothly during bursts without ever dumping text walls.
-- **Wrap smoothing**: Caps per-frame visual displacement to $\le 8\text{px}$ during line wraps and new block arrivals, spreading sudden $24\text{--}28\text{px}$ layout steps across several frames.
+- **Wrap smoothing**: Predictive follow absorbs line wraps on a continuous trajectory with bounded velocity and acceleration; every other height growth is tracked by the spring. 8px is a customary transform-decay budget at ~60Hz, not a per-frame cap for all cases — compensating real height changes can exceed it.
 - **Uniform completion drain**: When the generation finishes, the residual queue drains at a steady speed, creating clean transitions between body, reasoning, and tool calls.
 
-### 2. GPU-Driven Damped Spring Follower
+### 2. Damped Spring Follower with Compositor Compensation
 - **Second-order spring physics**: Uses a sub-stepped damped spring ($k=130, c=24, m=1$) to convert discrete height changes into a continuous trajectory.
-- **Zero-reflow viewport tracking**: Keeps the real scrollport pinned to the bottom while absorbing residual visual lag entirely via `transform: translate3d` on the message container. No layout-triggering properties are touched during follow.
+- **Transform-based displacement compensation**: While it owns the scrollport, the real scroller stays pinned to the bottom and visual lag inside the safe range is absorbed by `transform: translate3d` on the message container. The engine still reads heights and rects and adjusts temporary margins, padding, and scroll position, so reflow is not eliminated; with the takeover off, the kernel owns bottom-follow.
 - **Closed-loop backpressure**: If visual lag fills the predictive runway ($\approx 72\text{px}$), the follower throttles reveal speed (down to $0.55\times$), ensuring text expansion never outpaces the viewport spring.
 - **Stall resilience & ProMotion parity**: Clamps elapsed physical time ($\Delta t \le 32\text{ms}$) during main-thread stalls to prevent teleporting catches. Settling dynamics are identical across 60Hz and 120Hz (ProMotion) displays.
 
-### 3. Turn Lifecycle Auto-Collapse
-- Reasoning and tool executions remain expanded while streaming.
-- Once a turn settles, intermediate processes cleanly fold behind a minimalist `Processed in Xs` summary row, keeping the conversation view focused on final answers.
+### 3. Per-Phase Fold Policy
+- Reasoning blocks can be configured separately for while streaming and after settling, including their expanded height.
+- Whether a finished turn folds follows the kernel by default, with explicit keep-expanded and collapse options; applicability is described under Preferences below.
 
 ---
 
@@ -81,7 +81,7 @@ Verified by local browser-level audit suites:
 | **Overflow & Rebound Gate** | `node scripts/verify-overflow.mjs` | Zero over-scroll, zero bounce under burst load |
 | **Tail Vibration Probe** | `pnpm test` | Single-frame shift $\le 30\text{px}$, 7-frame amplitude $\le 32\text{px}$ |
 
-- Core ESM bundle is approximately **4.7 kB** (gzipped). See [How It Works](https://laplace-bit.github.io/dsh-smooth-stream/how-it-works.html) for full benchmarks.
+- Host ESM and browser bundles are built separately; current sizes are whatever `pnpm build` reports. See [How It Works](https://laplace-bit.github.io/dsh-smooth-stream/how-it-works.html) for full benchmarks.
 
 ---
 

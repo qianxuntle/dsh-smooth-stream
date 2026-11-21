@@ -117,12 +117,12 @@
   line-height: calc(20px + var(--dsh-content-font-delta-secondary, 4px));
   white-space: pre-wrap;
   word-break: break-word;
-  /* Fully expanded by default: the reasoning box grows with the block instead
-     of turning into a 300px scroller once the text passes that height.
-     `--dsh-thinking-max-height` still restores a capped, self-scrolling box
-     (for example `300px`) without touching this file, and the rules below that
-     only matter for a scrollable box stay in place for that case. */
-  max-height: var(--dsh-thinking-max-height, none);
+  /* Capped by default, which is what the `limited` fold height means: once the
+     reasoning passes this height the box scrolls on its own instead of pushing
+     the conversation down. Choosing "full height" adds `data-unbounded` below,
+     which lifts the cap so the conversation follower owns the scroll.
+     `--dsh-thinking-max-height` retunes the cap without touching this file. */
+  max-height: var(--dsh-thinking-max-height, 300px);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -144,6 +144,36 @@
   overflow-y: visible;
   overscroll-behavior: auto;
   contain: none;
+}
+
+/* Capped box only: text riding under the top edge dissolves into the reasoning
+   card instead of being sliced by it. A mask needs no knowledge of the surface
+   colour, so it holds for both themes and for a tinted transcript.
+   `data-scrolled` gates it — at rest the first line must stay fully readable —
+   and the body maintains that attribute from its own scroll position.
+
+   The ramp is deliberately long and eased: a short linear fade reads as a hard
+   edge with soft corners instead of a dissolve. The curve rises early, so text
+   regains full contrast within the first half while the very top still vanishes
+   completely. `--dsh-thinking-fade-top` retunes the whole span. */
+.thinkBody:not([data-unbounded])[data-scrolled] {
+  --dsh-smooth-stream-think-fade: var(--dsh-thinking-fade-top, 64px);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #0000 0,
+    #00000047 calc(var(--dsh-smooth-stream-think-fade) * 0.25),
+    #0000009e calc(var(--dsh-smooth-stream-think-fade) * 0.5),
+    #000000db calc(var(--dsh-smooth-stream-think-fade) * 0.75),
+    #000 var(--dsh-smooth-stream-think-fade)
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #0000 0,
+    #00000047 calc(var(--dsh-smooth-stream-think-fade) * 0.25),
+    #0000009e calc(var(--dsh-smooth-stream-think-fade) * 0.5),
+    #000000db calc(var(--dsh-smooth-stream-think-fade) * 0.75),
+    #000 var(--dsh-smooth-stream-think-fade)
+  );
 }
 
 .thinkBody::-webkit-scrollbar {

@@ -143,9 +143,13 @@ it('contains Host slot rows without hiding their children or fixing their height
   const child = document.createElement('span')
   child.textContent = 'searchable history'
   row.appendChild(child)
-  const observe = vi.fn()
+  const constructed = vi.fn()
+  const watched: Element[] = []
   vi.stubGlobal('IntersectionObserver', class {
-    constructor() { observe() }
+    constructor() { constructed() }
+    observe(target: Element) { watched.push(target) }
+    unobserve() {}
+    disconnect() {}
   })
 
   dispose = installLongTranscriptContainment()
@@ -153,7 +157,10 @@ it('contains Host slot rows without hiding their children or fixing their height
   expect(row.style.containIntrinsicSize).toBe('auto 40.25px')
   expect(row.style.height).toBe('')
   expect(child.style.display).toBe('')
-  expect(observe).not.toHaveBeenCalled()
+  // Rows inside the display:contents slot still own real boxes, so the offscreen
+  // expansion policy watches them like any other row instead of skipping the slot.
+  expect(constructed).toHaveBeenCalledOnce()
+  expect(watched).toContain(row)
   expect((slot.children[14] as HTMLElement).style.contentVisibility).toBe('')
   expect((flow.children[0] as HTMLElement).style.contentVisibility).toBe('')
   expect(slot.style.contentVisibility).toBe('')
