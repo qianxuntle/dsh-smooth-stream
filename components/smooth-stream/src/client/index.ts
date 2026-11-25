@@ -16,6 +16,7 @@ import { SmoothStreamPluginsPage } from './SmoothStreamPluginsPage.tsx'
 import { installTableHoverStability } from './tableHoverStability.ts'
 import { installLongTranscriptContainment } from './longTranscriptContainment.ts'
 import { installChatFlowStyleIsolation } from './chatFlowStyleIsolation.ts'
+import { installStatsDialogPlacement } from './anchorOverlayPlacement.ts'
 
 // Exported so the offline verifier can render the built bundle exactly as the
 // two hosts do — the components are the only carriers of the switches, and the
@@ -636,4 +637,5 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(installTableHoverStability, 'dsh-smooth-stream: stable table hover geometry')
   ctx.effect(installLongTranscriptContainment, 'dsh-smooth-stream: long transcript containment')
   ctx.effect(installChatFlowStyleIsolation, 'dsh-smooth-output: chat flow style isolation')
+  ctx.effect(installStatsDialogPlacement, 'dsh-smooth-output: statistics dialog placement')
 }
