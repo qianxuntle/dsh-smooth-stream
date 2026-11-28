@@ -8,26 +8,24 @@ type IconProps = {
 }
 type IconExports = Record<string, ComponentType<IconProps> | undefined>
 
-// Harness renamed size-suffixed icon exports to weight-suffixed names. Resolve
-// at runtime so this plugin bundle works with both the older published
-// primitive package used for development and current Harness module tables.
+// Harness 把带尺寸后缀的图标导出改名为带字重后缀的名称。在运行时解析，
+// 使该插件 bundle 既能配合开发所用的旧版已发布 primitive 包，
+// 也能配合当前的 Harness 模块表。
 const icons = primitives as unknown as IconExports
 
-/** True for anything React can render as an element type. */
+/** 对任何 React 能作为元素类型渲染的值返回 true。 */
 function isRenderable(value: unknown): value is ComponentType<IconProps> {
   return typeof value === 'function'
     || (typeof value === 'object' && value !== null && '$$typeof' in (value as object))
 }
 
 /**
- * Neutral 14px placeholder, used only when a build ships none of the probed
- * icon names.
+ * 中性的 14px 占位图标，仅当构建未提供任何被探测的图标名称时使用。
  *
- * Rendering a placeholder keeps the surrounding chrome intact; handing React
- * `undefined` instead throws minified error #130, and inside a slot entry that
- * throw *abdicates* the entry — the outlet falls back to the kernel's own
- * renderer, so the plugin keeps loading while its streaming takeover silently
- * disappears.
+ * 渲染占位图标可让周边界面保持完整；反之，把 `undefined` 交给 React 会抛出
+ * 压缩后的错误 #130，而在 slot entry 内部，该抛出会让 entry *让位*——
+ * outlet 回退到内核自带的渲染器，于是插件继续加载，而它的流式接管
+ * 却悄无声息地消失。
  */
 function PlaceholderIcon({ className, size = 14 }: IconProps) {
   return createElement(
@@ -44,20 +42,19 @@ function PlaceholderIcon({ className, size = 14 }: IconProps) {
   )
 }
 
-/** Weight-variant suffixes the newer icon generation appends to a base name. */
+/** 新一代图标追加在基础名称之后的字重变体后缀。 */
 const MODERN_WEIGHTS = ['Medium', 'Regular', 'Artwork'] as const
 
 /**
- * Resolve the first spelling of one glyph this build actually exports.
+ * 解析当前构建实际导出的某个 glyph 的第一个可用拼写。
  *
- * The weight variants are probed before the size-suffixed legacy name because a
- * build ships one generation or the other, and `Medium` comes first among them
- * as the weight the newer kernel's own 14/16px chrome uses. The bare base name
- * is the last resort for a future rename, and the placeholder keeps a missing
- * export from turning into a React crash.
- * @param baseName - Export base name, e.g. `IconThinkOutline`.
- * @param legacyName - Size-suffixed spelling the older package ships.
- * @returns A renderable icon component; never `undefined`.
+ * 字重变体会先于带尺寸后缀的旧名称被探测，因为一个构建只会提供其中一种
+ * 版本，而 `Medium` 排在最前，是新内核自带的 14/16px 界面所用的字重。
+ * 裸基础名称是应对未来改名的最后手段，占位图标则避免缺失导出演变成
+ * React 崩溃。
+ * @param baseName - 导出基础名称，例如 `IconThinkOutline`。
+ * @param legacyName - 旧包提供的带尺寸后缀拼写。
+ * @returns 可渲染的图标组件；永远不会是 `undefined`。
  */
 function resolveIcon(baseName: string, legacyName: string): ComponentType<IconProps> {
   for (const name of [...MODERN_WEIGHTS.map(weight => `${baseName}${weight}`), legacyName, baseName]) {

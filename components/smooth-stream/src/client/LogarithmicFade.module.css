@@ -1,4 +1,4 @@
-/* Shared buckets change paint only; original DOM, layout and colors survive. */
+/* 共享 bucket 仅改变 paint；原始 DOM、layout 与颜色保持不变。 */
 .scope::highlight(dsh-smooth-stream-log-fade-0),
 .scope *::highlight(dsh-smooth-stream-log-fade-0) {
   color: color-mix(in srgb, var(--dsh-smooth-stream-fade-color, currentColor) 0.00000%, transparent);

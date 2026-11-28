@@ -1,9 +1,8 @@
 /**
- * Shared browser-side diagnostics state.
+ * 浏览器侧共享的诊断状态。
  *
- * The settings card owns persistence. This module is the live bridge used by
- * the renderer and the chat-side panel: renderer loops publish measurements,
- * while panel edits are staged through the settings-card controller.
+ * 持久化由设置卡片负责。本模块是渲染器与聊天侧面板共用的实时桥接：
+ * 渲染器循环发布测量数据，面板编辑则通过设置卡片控制器暂存。
  */
 
 import { createSnapshotStore, type SnapshotStore } from './clientStore.ts'
@@ -31,21 +30,20 @@ export interface DebugMetrics {
   followFollowing: boolean
   followConstrained: boolean
   /**
-   * Terminal-follow phase. `terminal-drain` (producer stopped, reveal queue
-   * still owes text) and `host-cascade` (host swapping status / collapsing
-   * Think / mounting the tail) need OPPOSITE corrections, so they must be
-   * distinguishable in the panel rather than inferred from `followActive`.
+   * 终端跟随阶段。`terminal-drain`（生产者已停止，揭示队列仍欠文本）与
+   * `host-cascade`（宿主切换状态、折叠 Think、挂载尾部）需要相反的修正，
+   * 因此必须在面板中可区分，而不能从 `followActive` 推断。
    */
   followTerminalPhase: FollowTerminalPhase
-  /** Physical owned bottom margin currently written into the DOM. */
+  /** 当前写入 DOM 的、由插件自行管理的物理底部边距。 */
   followRunwayPx: number
-  /** Budget the terminal phase may spend, capped by the runway. */
+  /** 终端阶段可支配的预算，受 runway 上限约束。 */
   followTerminalBudgetPx: number
-  /** `runwayPx - visibleReserve`: the term that turns into visible motion. */
+  /** `runwayPx - visibleReserve`：真正转化为可见位移的那一项。 */
   followBaselineShiftPx: number
-  /** Screen-space reading-anchor delta this frame (null when unmeasurable). */
+  /** 本帧屏幕空间中的阅读锚点增量（无法测量时为 null）。 */
   followAnchorDeltaPx: number | null
-  /** Reveal characters the smoother still owes after the producer stopped. */
+  /** 生产者停止后，平滑器仍欠的揭示字符数。 */
   followRemainingRevealChars: number
   scrollTop: number | null
   scrollHeight: number | null
@@ -56,10 +54,9 @@ export interface DebugMetrics {
 export type FollowTerminalPhase = 'live' | 'terminal-drain' | 'host-cascade' | 'natural'
 
 /**
- * Allocation-free read of the newest stream metric. The follower polls this
- * every frame to learn whether the producer has stopped while reveal work
- * remains, and `getSnapshot()` would allocate a fresh state object per frame
- * just to answer one boolean.
+ * 免分配地读取最新的 stream 指标。跟随器每帧轮询它，以了解生产者是否已停止
+ * 而揭示工作仍有剩余；若用 `getSnapshot()`，仅为了回答一个布尔值，每帧都要
+ * 新分配一个 state 对象。
  */
 export function readNewestStreamMetric(): { producerComplete: boolean; backlog: number } | null {
   let newest: StreamMetric | undefined
@@ -73,7 +70,7 @@ export function readNewestStreamMetric(): { producerComplete: boolean; backlog: 
 export interface DebugRuntimeState {
   available: boolean
   enabled: boolean
-  /** Collection may remain active while the panel is disabled. */
+  /** 面板停用时，采集仍可保持活动。 */
   collecting?: boolean
   writable: boolean
   dirty: boolean
@@ -107,9 +104,8 @@ interface StreamMetric {
   displayedChars: number
   active: boolean
   /**
-   * The producer (model stream) has stopped even if the reveal queue still owes
-   * characters. The follower needs exactly this bit to tell a `terminal-drain`
-   * from live streaming, and it cannot be derived from `backlog > 0` alone.
+   * 生产者（模型流）已停止，即使揭示队列仍欠字符。跟随器正需要这一位来区分
+   * `terminal-drain` 与实时流式输出，而它无法仅从 `backlog > 0` 推导出来。
    */
   producerComplete: boolean
   updatedAt: number
@@ -190,13 +186,11 @@ let frameIndex = 0
 let lastFrameTime = -Infinity
 
 /**
- * Per-frame work of the shared clock, split into the three phases.
+ * 共享时钟的每帧工作量，按三个阶段拆分。
  *
- * The clock runs its reads, its simulation and its writes in one frame, so
- * this is the only place that can say where a slow frame actually went: a
- * frame that spends its time in READS is paying for geometry the engine
- * measured after it had already written, and a frame that spends it in WRITES
- * is paying for style churn.
+ * 时钟在同一帧内完成读取、模拟与写入，所以只有这里能说明慢帧的时间到底花在
+ * 哪里：花在 READS 上的帧，是在为引擎写入之后才测量的几何数据买单；花在
+ * WRITES 上的帧，则是在为样式抖动买单。
  */
 const WORK_HISTORY_SIZE = 512
 const workReadMs = new Float64Array(WORK_HISTORY_SIZE)
@@ -208,11 +202,10 @@ let workCount = 0
 let workIndex = 0
 
 /**
- * The same split, published for the debug panel.
+ * 同样的拆分，发布给调试面板。
  *
- * The panel is the one surface the user already has open next to the
- * conversation, so putting the frame budget there means the question "where
- * did the frame go" is answered without opening a profiler.
+ * 面板是用户已经打开在对话旁边的那个界面，把帧预算放在这里，意味着
+ * “帧的时间花到哪里去了”这个问题无需打开 profiler 就能得到回答。
  */
 export interface FrameWorkSummary {
   samples: number
@@ -220,17 +213,16 @@ export interface FrameWorkSummary {
   simulateMs: number
   writeMs: number
   tasks: number
-  /** The browser's own layout cost for the current DOM, per frame. */
+  /** 浏览器为当前 DOM 自身付出的 layout 成本，按帧计。 */
   layoutMs: number
 }
 
 /**
- * Named hot-path counters.
+ * 具名热路径计数器。
  *
- * These answer "which part of the engine is expensive" without a profiler:
- * each site reports how often it ran and how long it took, and the snapshot
- * exposes the totals. A counter that is high in CALLS but cheap in MS is
- * noise; one that is high in MS is the cost.
+ * 它们无需 profiler 就能回答“引擎的哪一部分开销大”：每个埋点上报自己被运行
+ * 的次数与耗时，快照则暴露汇总值。CALLS 高但 MS 很低的计数器只是噪声；MS 高
+ * 的那个才是成本所在。
  */
 export interface HotPathCounter {
   calls: number
@@ -252,14 +244,13 @@ export function reportHotPath(name: string, durationMs: number): void {
 }
 
 /**
- * Long Animation Frame accounting.
+ * Long Animation Frame 统计。
  *
- * Chromium reports every frame that ran long, with the time spent in
- * scripting, in style and layout, and — crucially — the time spent in
- * FORCED style and layout: a read that had to wait for a layout because a
- * write had just dirtied the DOM. That number is what separates "the frame
- * was simply busy" from "the frame re-ran layout because a read followed a
- * write", and it is the difference between two completely different fixes.
+ * Chromium 会上报每个运行超长的帧，包含花在 scripting、style 和 layout 上的
+ * 时间，以及——关键之处——花在强制 style 与 layout 上的时间：即因为刚有写入
+ * 弄脏了 DOM，某个读取不得不等待 layout。正是这个数字区分了“帧只是忙”与
+ * “因为读取跟在写入之后，帧重新跑了一遍 layout”，而这两者对应两种截然不同
+ * 的修复方式。
  */
 export interface LoafSummary {
   frames: number
@@ -267,12 +258,12 @@ export interface LoafSummary {
   maxDurationMs: number
   meanBlockingMs: number
   /**
-   * Mean time the frame spent before rendering began — script.
-   * The remainder is the browser's own style, layout and paint.
+   * 帧在渲染开始前花费的平均时间——即 script。
+   * 其余部分是浏览器自身的 style、layout 与 paint。
    */
   meanScriptMs: number
   meanRenderMs: number
-  /** Script invokers inside long frames, by total duration. */
+  /** 长帧内部的 script invoker，按总耗时排列。 */
   scripts: Array<{ name: string, invoker: string, totalMs: number, calls: number }>
 }
 
@@ -300,9 +291,9 @@ function installLoafObserver(): void {
         }
         loafFrames.push(frame.duration)
         loafBlocking.push(frame.blockingDuration ?? 0)
-        // `renderStart` marks when the browser left the script phase and
-        // began rendering. The gap from the frame's start is script time;
-        // everything after it is the browser's style, layout and paint.
+        // `renderStart` 标记浏览器离开 script 阶段并开始渲染的时刻。它与帧起点
+        // 之间的间隔就是 script 时间；其后的全部时间属于浏览器的 style、layout
+        // 与 paint。
         const script = Math.max(0, (frame.renderStart ?? 0) - (frame.startTime ?? 0))
         loafScript.push(script)
         loafRender.push(Math.max(0, frame.duration - script))
@@ -339,7 +330,7 @@ function loafSummary(): LoafSummary {
   }
 }
 
-/** The reasoning body with the most text: the one that is streaming. */
+/** 文本最多的推理正文：即正在流式输出的那个。 */
 function largestThinkBody(bodies: NodeListOf<Element>): Element | null {
   let largest: Element | null = null
   let longest = -1
@@ -353,7 +344,7 @@ function largestThinkBody(bodies: NodeListOf<Element>): Element | null {
   return largest
 }
 
-/** Every reasoning body the plugin renders. */
+/** 插件渲染的每一个推理正文。 */
 function bodies2(): Element[] {
   if (typeof document === 'undefined') return []
   return [...document.querySelectorAll('[class*="thinkBody"], [class*="think-body"]')]
@@ -373,7 +364,7 @@ function writeStoredFlag(name: string, value: string): void {
     if (typeof localStorage === 'undefined') return
     localStorage.setItem(`dsh-smooth-stream:${name}`, value)
   } catch {
-    // A storage failure just means the flag cannot be switched.
+    // 存储失败只意味着该开关无法切换。
   }
 }
 
@@ -392,15 +383,14 @@ export function resetLoaf(): void {
 
 
 /**
- * Count the DOM reads that can force a synchronous layout.
+ * 统计可能强制触发同步 layout 的 DOM 读取。
  *
- * `scrollHeight`, `clientHeight` and `getBoundingClientRect()` are cheap
- * when the DOM is already clean and expensive when it is not: read after a
- * write, the browser has to re-run layout before it can answer. Counting them
- * per frame is the cheapest way to see that happening — a frame that reads
- * layout twenty times has a problem no frame-time average will explain.
+ * `scrollHeight`、`clientHeight` 与 `getBoundingClientRect()` 在 DOM 干净时
+ * 很廉价，在 DOM 脏时则很昂贵：若读取跟在写入之后，浏览器必须先重跑 layout
+ * 才能作答。逐帧统计是察觉此事最廉价的方式——一个帧读取 layout 二十次，
+ * 这个问题任何帧时间均值都解释不了。
  *
- * The patch keeps the original behaviour exactly; it only adds a counter.
+ * 该补丁完全保持原有行为；它只是新增了一个计数器。
  */
 export interface DomReadCounts {
   scrollHeight: number
@@ -492,10 +482,10 @@ export function takeDomReadCounts(): DomReadCounts {
 }
 
 /**
- * The counters WITHOUT clearing them.
+ * 只读取计数器，不清零。
  *
- * The debug panel copies the snapshot on demand, and a copy must show what
- * the window actually did — not what the last reporter happened to consume.
+ * 调试面板按需复制快照，而副本必须展示该窗口实际做了什么——而不是上一个上报者
+ * 恰好消费掉了什么。
  */
 export function peekDomReadCounts(): DomReadCounts {
   return { ...domReadCounts }
@@ -615,7 +605,7 @@ export const debugRuntime = {
     return store.subscribe(listener)
   },
 
-  /** Whether hot-path instrumentation should do any work. */
+  /** 热路径埋点是否应做任何工作。 */
   isEnabled(): boolean {
     const snapshot = store.getSnapshot()
     return snapshot.collecting ?? snapshot.enabled
@@ -625,7 +615,7 @@ export const debugRuntime = {
     return store.getSnapshot().tuning
   },
 
-  /** Background collection does not apply the optional panel's tuning values. */
+  /** 后台采集不应用可选面板的 tuning 取值。 */
   activeTuning(): StreamDebugTuning {
     return store.getSnapshot().enabled ? store.getSnapshot().tuning : DEFAULT_STREAM_DEBUG_TUNING
   },
@@ -648,18 +638,16 @@ export const debugRuntime = {
     tuning?: StreamDebugTuning
   }): void {
     const current = store.getSnapshot()
-    // Callers predating the Host capability flag are local diagnostics tests
-    // and renderer probes; preserve their enabled behavior unless the wiring
-    // explicitly reports that the RPC is unavailable.
+    // 早于 Host 能力标志的调用方是本地诊断测试与渲染器探针；除非接线层明确
+    // 上报 RPC 不可用，否则保留它们原有的 enabled 行为。
     const available = input.available ?? true
     const enabled = available && input.enabled
     backgroundCollection = input.collecting ?? false
     const collecting = enabled || backgroundCollection
     const collectionChanged = (current.collecting ?? current.enabled) !== collecting
     if (collectionChanged) resetMetrics()
-    // The layout-forcing-read counter only makes sense while something is
-    // collecting, and the probe patches DOM accessors — so it is installed
-    // exactly when collection starts, and the counters reset with it.
+    // layout 强制读取计数器只在有采集进行时才有意义，而探针会 patch DOM
+    // 访问器——因此它恰好在采集开始时安装，计数器也随之重置。
     if (collecting) {
       installDomReadProbe()
       installLoafObserver()
@@ -749,9 +737,8 @@ export const debugRuntime = {
   },
 
   /**
-   * Record one frame of the shared clock's work. Always sampled, not only for
-   * slow frames: the distribution is what tells a layout-bound frame from a
-   * style-bound one.
+   * 记录共享时钟一帧的工作量。始终采样，而不只是慢帧：正是分布才能区分
+   * 受 layout 制约的帧与受 style 制约的帧。
    */
   recordFrameWork(readMs: number, simulateMs: number, writeMs: number, tasks: number): void {
     if (!this.isEnabled()) return
@@ -762,18 +749,17 @@ export const debugRuntime = {
     workLayoutMs[workIndex] = 0
     workIndex = (workIndex + 1) % WORK_HISTORY_SIZE
     workCount = Math.min(workCount + 1, WORK_HISTORY_SIZE)
-    // Publish to the panel on the same throttle the other metrics use, so the
-    // panel itself never becomes a per-frame cost.
+    // 按与其他指标相同的节流节奏发布给面板，这样面板本身永远不会变成每帧成本。
     publishMetrics()
   },
 
-  /** The browser's layout cost for the current DOM, measured by forcing it. */
+  /** 浏览器为当前 DOM 付出的 layout 成本，通过强制触发来测量。 */
   recordLayoutCost(durationMs: number): void {
     if (!this.isEnabled()) return
     workLayoutMs[workIndex] = durationMs
   },
 
-  /** The current frame-work summary, for the debug panel. */
+  /** 当前的 frame-work 汇总，供调试面板使用。 */
   frameWorkSummary(): FrameWorkSummary {
     const read = workSummary(workReadMs)
     const simulate = workSummary(workSimulateMs)
@@ -828,11 +814,10 @@ export const debugRuntime = {
     const probe = Object.freeze({
       snapshot: () => this.diagnosticsSnapshot(),
       /**
-       * Flip a runtime experiment without a rebuild.
+       * 无需重新构建即可翻转某个运行时实验开关。
        *
-       * The body-renderer A/B needs the flag set from INSIDE the renderer —
-       * localStorage of a page the host owns — so the switch is exposed here
-       * and the caller reaches it through the same diagnostics object.
+       * 正文渲染器的 A/B 需要从渲染器内部设置该标志——即宿主所拥有页面的
+       * localStorage——因此开关在此暴露，调用方通过同一个诊断对象访问它。
        */
       setFlag: (name: string, value: string) => {
         try {
@@ -853,12 +838,11 @@ export const debugRuntime = {
   },
 
   /**
-   * Keep the beacon alive across plugin reloads.
+   * 让 beacon 在插件重载后继续存活。
    *
-   * A hot reload replaces the module, so a timer started by the old instance
-   * is gone. The beacon therefore stores its own state on the global object
-   * and restarts itself when a new instance takes over — the measurement
-   * survives a rebuild without anyone having to touch the window.
+   * 热重载会替换模块，因此旧实例启动的定时器随之消失。于是 beacon 把自身状态
+   * 存放在全局对象上，并在新实例接管时自行重启——测量因此无需任何人触碰窗口
+   * 就能在一次重建后延续。
    */
   ensureBeacon(url: string, intervalMs = 1000): () => void {
     const key = '__DSH_SMOOTH_STREAM_BEACON__'
@@ -874,11 +858,10 @@ export const debugRuntime = {
   },
 
   /**
-   * Apply runtime switches published by the collector.
+   * 应用采集器发布的运行时开关。
    *
-   * Only `ownBody` is honoured today: it decides whether the Host's own
-   * reasoning renderer or the plugin's incremental one draws the body, which
-   * is the A/B that says where the frame budget goes.
+   * 目前只采用 `ownBody`：它决定由宿主自己的推理渲染器还是插件的增量渲染器
+   * 绘制正文，而正是这个 A/B 能说明帧预算流向了哪里。
    */
   async pollRemoteFlags(beaconUrl: string): Promise<void> {
     if (typeof fetch === 'undefined') return
@@ -891,23 +874,21 @@ export const debugRuntime = {
         const current = readStoredFlag('bodyRenderer')
         if (current !== flags.bodyRenderer) {
           writeStoredFlag('bodyRenderer', flags.bodyRenderer)
-          // The choice changes which component draws the body, so the
-          // renderer has to be told to redraw it.
+          // 该选择决定了由哪个组件绘制正文，因此必须告知渲染器重绘。
           location.reload()
         }
       }
     } catch {
-      // A missing collector must never disturb the renderer.
+      // 采集器缺失绝不能干扰渲染器。
     }
   },
 
   /**
-   * A signature of what is actually on screen.
+   * 屏幕上实际内容的签名。
    *
-   * The plugin can be installed while the Host draws the reasoning body with
-   * its own renderer. Then the plugin's own counters stay frozen and the
-   * frame drop belongs to a renderer the plugin does not own. This names the
-   * renderer so the measurement is about the thing that is really painting.
+   * 插件可能已经安装，而宿主仍用自己的渲染器绘制推理正文。此时插件自身的
+   * 计数器保持冻结，掉帧则属于插件并不拥有的渲染器。此处标明渲染器，好让
+   * 测量针对真正在绘制的那个对象。
    */
   domSignature(): Record<string, unknown> {
     if (typeof document === 'undefined') return {}
@@ -937,15 +918,13 @@ export const debugRuntime = {
       thinkStyle: styleOf(think),
       bodyStyle: styleOf(bodies.length > 0 ? bodies[0] ?? null : null),
       revealCandidates: document.querySelectorAll('[data-follow-owned], .follow').length,
-      // The scale of the conversation is the first thing to look at: every
-      // collapsed body stays MOUNTED (the disclosure keeps its children and
-      // animates a grid track), so a long conversation keeps every reasoning
-      // body in the document, laid out, forever.
+      // 对话的规模是首先要看的东西：每个折叠的正文仍然保持 MOUNTED（disclosure
+      // 保留其子节点并为一条 grid track 播放动画），因此一段长对话会把每一个
+      // 推理正文永久保留在文档中并参与 layout。
       totalNodes: document.querySelectorAll('*').length,
       totalTextChars: (document.body.textContent ?? '').length,
-      // How many elements a collapsed reasoning body still costs. A long
-      // conversation keeps one of these per block, and React reconciles
-      // every one of them on every commit.
+      // 一个折叠的推理正文仍要占用多少元素。长对话里每个块都保留着一个，而
+      // React 每次 commit 都会协调它们每一个。
       collapsedBodyNodes: (() => {
         let total = 0
         let bodies = 0
@@ -964,32 +943,28 @@ export const debugRuntime = {
         }
         return count
       })(),
-      // How big is the tree the Host's reasoning renderer builds? A markdown
-      // body of tens of thousands of characters can be a thousand React
-      // elements, and re-reconciling that tree on every reveal commit is a
-      // very different cost from re-laying-out a handful of text nodes.
-      // The LIVE body is the longest one — history keeps its own copies.
+      // 宿主的推理渲染器构建的树有多大？数万字符的 markdown 正文可能是一千个
+      // React 元素，而每次揭示 commit 都重新协调这棵树，与为少量文本节点重新
+      // 做 layout 是完全不同的成本。
+      // LIVE 正文是最长的那个——历史保留着自己的副本。
       thinkBodyChildCount: largestThinkBody(bodies)?.childElementCount ?? 0,
       thinkBodyTextLen: largestThinkBody(bodies)?.textContent?.length ?? 0,
     }
   },
 
   /**
-   * Stream the live snapshot to a local collector.
+   * 把实时快照流式发送到本地采集器。
    *
-   * The renderer cannot write files, so the report leaves through
-   * `sendBeacon` to a collector on the same machine. This is how the real
-   * desktop app is measured: the headless harnesses cannot reproduce the
-   * user's frame budget, and guessing from them is how the wrong layer gets
-   * blamed.
+   * 渲染器无法写文件，因此报告通过 `sendBeacon` 发往同一台机器上的采集器。
+   * 真实的桌面应用就是这样被测量的：无头测试环境无法复现用户的帧预算，靠它们
+   * 去猜，正是把责任归到错误层的原因。
    */
   startBeacon(url: string, intervalMs = 1000): () => void {
     if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return () => {}
     installDomReadProbe()
     const timer = setInterval(() => {
-      // Pull runtime switches from the same collector. The renderer cannot be
-      // reached from outside, so the collector is the control channel: it can
-      // flip a flag in a running window without a rebuild.
+      // 从同一个采集器拉取运行时开关。渲染器无法从外部被触达，因此采集器就是
+      // 控制通道：它可以在不重建的情况下翻转运行中窗口里的某个标志。
       void this.pollRemoteFlags(url)
       const snapshot = this.diagnosticsSnapshot()
       const body = JSON.stringify({
@@ -1003,12 +978,12 @@ export const debugRuntime = {
         metrics: snapshot.metrics,
       })
       try {
-        // `text/plain` is CORS-safelisted, so the beacon needs no preflight —
-        // and a preflight would fail anyway, because `sendBeacon` cannot
-        // perform one. A JSON content type would silently drop every report.
+        // `text/plain` 属于 CORS 安全列出的类型，因此 beacon 无需预检——
+        // 而预检本来也会失败，因为 `sendBeacon` 无法执行预检。若使用 JSON
+        // content type，每一份报告都会被静默丢弃。
         navigator.sendBeacon(url, new Blob([body], { type: 'text/plain;charset=UTF-8' }))
       } catch {
-        // A blocked beacon must never break the renderer.
+        // 被拦截的 beacon 绝不能弄坏渲染器。
       }
     }, intervalMs)
     return () => { clearInterval(timer) }

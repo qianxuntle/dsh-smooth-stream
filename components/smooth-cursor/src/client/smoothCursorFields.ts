@@ -1,27 +1,26 @@
 /**
- * Field recognition for the smooth caret, merged from the smooth-cursor-global
- * plugin (MIT), which this plugin now replaces. One predicate set decides which
- * controls lose their native caret, so the stylesheet and the event handlers can
- * never disagree about coverage.
+ * 平滑光标的输入域识别，合并自 smooth-cursor-global 插件（MIT），本插件现已
+ * 取代它。由同一套判定函数决定哪些控件失去原生光标，因此样式表与事件处理器
+ * 对覆盖范围的判断永远不会不一致。
  */
 
 export const SUPPORTED_INPUT_TYPES = ['text', 'search', 'email', 'url', 'password', 'number'] as const
 
 /**
- * Named contenteditable surfaces the caret takes over:
- * - the DSH composer (Lexical): `[data-composer-input]`;
- * - CodeMirror 6 editors: `.cm-content` — CM6 renders contenteditable="false" for
- *   a read-only view, so read-only viewers never activate the smooth caret.
+ * 光标接管的具名 contenteditable 区域：
+ * - DSH 输入框（Lexical）：`[data-composer-input]`；
+ * - CodeMirror 6 编辑器：`.cm-content` —— CM6 对只读视图渲染的是
+ *   contenteditable="false"，因此只读查看器永远不会启用平滑光标。
  *
- * The `contenteditable="true"` requirement is deliberate: it is also what retires
- * the caret while the composer is disabled for a submit.
+ * 要求 `contenteditable="true"` 是有意为之：输入框因提交而禁用时，也正是靠它
+ * 让光标退场。
  */
 export const CONTENTEDITABLE_SELECTORS = [
   '[data-composer-input][contenteditable="true"]',
   '.cm-content[contenteditable="true"]',
 ] as const
 
-/** Every control whose native caret the smooth caret replaces. */
+/** 平滑光标会取代其原生光标的全部控件。 */
 export const INPUT_SELECTOR = [
   'textarea:not(.xterm-helper-textarea):not([data-native-caret]):not([readonly]):enabled',
   ...SUPPORTED_INPUT_TYPES.map(type => `input[type=${type}]:not([data-native-caret]):not([readonly]):enabled`),
@@ -30,7 +29,7 @@ export const INPUT_SELECTOR = [
 
 export type CursorField = HTMLTextAreaElement | HTMLInputElement | HTMLElement
 
-/** The terminal owns its own caret; never take it over. */
+/** 终端拥有自己的光标，绝不要接管它。 */
 function isTerminalField(element: Element): boolean {
   return element.closest('.xterm, [data-sidebar-terminal]') !== null
 }
@@ -49,8 +48,8 @@ export function isSupportedField(element: Element): element is CursorField {
 }
 
 /**
- * Resolve the field an event belongs to. Event targets are frequently a child
- * text node's element, so walk up to the editor the caret is measured against.
+ * 解析事件所属的输入域。事件目标经常是子文本节点所在的元素，因此要向上走到
+ * 用于测量光标的那个编辑器。
  */
 export function fieldOf(target: EventTarget | null): CursorField | undefined {
   if (!(typeof Element !== 'undefined' && target instanceof Element)) return undefined
@@ -64,8 +63,8 @@ export function fieldOf(target: EventTarget | null): CursorField | undefined {
 }
 
 /**
- * What the drift guard compares. A programmatic value clear fires no key or input
- * event, and a composer that moves under a transform changes neither.
+ * 漂移防护比较的内容。以编程方式清空值不会触发 key 或 input 事件，而在
+ * transform 下移动的输入框也不会触发这两者。
  */
 export function signatureOf(el: CursorField): string {
   if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {

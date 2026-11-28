@@ -21,7 +21,7 @@ export interface TranscriptShift {
   stop(): void
 }
 
-/** Move the visible existing transcript on the bubble clock, without moving new rows. */
+/** 在气泡时钟上移动可见的既有对话记录，但不移动新行。 */
 export function createSendTranscript() {
   const snapshots = new Map<HTMLElement, Snapshot>()
   const active = new Map<HTMLElement, TranscriptShift>()
@@ -41,8 +41,8 @@ export function createSendTranscript() {
     const visit = (container: HTMLElement): void => {
       for (const child of container.children) {
         if (!(child instanceof HTMLElement)) continue
-        // Host slots and per-turn flows may be display:contents. They have no
-        // paint box of their own, but contain the actual anchored messages.
+        // Host slot 和按 Turn 的 flow 可能是 display:contents。它们自身没有
+        // paint box，但内含真正带锚点的消息。
         if (!child.hasAttribute('data-chat-anchor-key') && (
           child.hasAttribute('data-chat-flow') || child.getAttribute('data-slot') === 'conversation.chat.flow'
           || getComputedStyle(child).display === 'contents'
@@ -83,9 +83,8 @@ export function createSendTranscript() {
     const scrollRange = Math.max(0, port.scrollHeight - port.clientHeight)
     let scrollTop = port.scrollTop, scrollLeft = port.scrollLeft
     const correctionRange = scrollRange + port.clientHeight * 4 + 10000
-    // Native smooth scrolling and scroll events can arrive after the bubble
-    // has already moved on the compositor. Counter native scrolling on a
-    // ScrollTimeline, so old rows follow the bubble clock even while JS waits.
+    // 原生平滑滚动与 scroll 事件可能在气泡已经在合成器上移动之后才到达。
+    // 在 ScrollTimeline 上抵消原生滚动，使旧行即使在 JS 等待时也跟随气泡时钟。
     const Timeline = (window as Window & { ScrollTimeline?: ScrollTimelineConstructor }).ScrollTimeline
     let timeline: AnimationTimeline | undefined
     if (snapshot.followingTail && scrollRange > 0 && Timeline !== undefined
@@ -122,10 +121,10 @@ export function createSendTranscript() {
       }]
     })
     if (rows.length === 0) return undefined
-    // Existing tool groups, their headers and assistant text form ONE moving
-    // transcript. Per-row FLIP deltas make a native fold/row replacement turn
-    // into independent trajectories that pull an "edited" item away from text.
-    // Anchor the visible group to its last durable message and share its offset.
+    // 既有的工具组、其表头与 assistant 文本构成一个整体移动的
+    // 对话记录。逐行 FLIP 增量会让原生折叠/行替换变成
+    // 各自独立的轨迹，把“已编辑”项从文本处拉走。
+    // 将可见组锚定到其最后一条持久消息，并共享其偏移量。
     const anchor = [...rows].reverse().find(row => row.element.hasAttribute('data-chat-flow-kind')) ?? rows[0]!
     const groupOffset = { ...anchor.initial }
     const distance = Math.hypot(groupOffset.x, groupOffset.y)
@@ -134,9 +133,9 @@ export function createSendTranscript() {
       if (distance > 0.5) metrics.shiftedRows++
     }
     metrics.maxShiftPx = Math.max(metrics.maxShiftPx, distance)
-    // Compensate only the native scroll still missing from this send. Once
-    // it reaches the landing, subsequent reply/fold scrolling belongs to the
-    // Host and must not push the message back down to the old tail position.
+    // 只补偿本次发送尚未补齐的原生滚动。一旦
+    // 到达落点，后续的回复/折叠滚动就归 Host 管，
+    // 不得把消息再压回旧的尾部位置。
     const remainingScroll = (): number => Math.min(0, port.scrollTop - landingTop)
     const reachedLanding = (): boolean => remainingScroll() >= -0.5
     const correctionFrames = (): Keyframe[] => [
@@ -148,8 +147,8 @@ export function createSendTranscript() {
       try {
         const timing: KeyframeAnimationOptions & { rangeStart: string; rangeEnd: string } = {
           timeline, duration: 'auto', fill: 'both', composite: 'add',
-          // Absolute offsets keep the counter-shift equal to scrollTop even
-          // when new content or a native fold changes the total scroll range.
+          // 使用绝对偏移量，使反向位移始终等于 scrollTop，即使新内容
+          // 或原生折叠改变了滚动总范围。
           rangeStart: '0px', rangeEnd: `${correctionRange}px`,
         }
         for (const row of rows) row.correction = row.element.animate(correctionFrames(), timing)
@@ -192,8 +191,8 @@ export function createSendTranscript() {
     const release = (): void => {
       if (stopped || releasing) return
       if (reachedLanding()) { shift.stop(); return }
-      // The Host may settle somewhere other than the predicted tail. Replace
-      // the held offset with a bounded return to native layout, never a snap.
+      // Host 可能停在预测尾部以外的位置。用一次有界回归原生 layout
+      // 替换保持的偏移量，绝不瞬跳。
       releasing = true
       releaseStart = performance.now()
       releaseOffset = remainingScroll()
@@ -214,7 +213,7 @@ export function createSendTranscript() {
       const values: Keyframe[] = []
       const sample = (time: number, offset: number): Keyframe => {
         const value = offsetAt(time)
-        // Additive individual translate leaves the output follower's transform intact.
+        // 叠加式的独立 translate 不会破坏输出跟随器的 transform。
         return { offset, translate: `${value.x}px ${value.y}px`, composite: 'add' }
       }
       if (from > 0) values.push(sample(from, 0))
@@ -263,8 +262,8 @@ export function createSendTranscript() {
           || [...node.querySelectorAll<HTMLElement>('[data-chat-anchor-key], [data-chat-flow-key]')]
             .some(child => { const key = keyOf(child); return key !== undefined && missing.has(key) })
       }))) return
-      // Rebuild only when a captured OUTER surface was removed. Streaming text
-      // and nested tool updates already ride that parent and do not rescan rows.
+      // 仅当被捕获的 OUTER 表层被移除时才重建。流式文本
+      // 和嵌套工具更新已经依附于该父级，无需重新扫描各行。
       const current = new Map(surfacesOf(port).flatMap(element => {
         const key = keyOf(element)
         return key === undefined ? [] : [[key, element] as const]
@@ -290,9 +289,8 @@ export function createSendTranscript() {
       },
       refresh(settled = false) {
         if (stopped || clock !== undefined) return
-        // Keep the existing group at its captured position while the Host
-        // finishes folding and mounting the authoritative message. Remove our
-        // own held/scroll offsets from this measurement, then update ONE delta.
+        // 在 Host 完成折叠并挂载权威消息期间，让既有组保持在捕获时的位置。
+        // 从这次测量中扣除我们自己保持的/滚动偏移量，然后只更新一个增量。
         const reference = anchor.element.isConnected ? anchor : rows.find(row => row.element.isConnected)
         if (reference === undefined) return
         const rect = reference.element.getBoundingClientRect()
@@ -339,17 +337,17 @@ export function createSendTranscript() {
       },
       landing(rect) {
         if (stopped || timeline === undefined) return rect
-        // A new row has no compensation effect of its own. Give the flying
-        // bubble the same eventual tail coordinate as the existing messages.
+        // 新行本身没有补偿效果。让飞行中的
+        // 气泡与既有消息最终落在相同的尾部坐标。
         return new DOMRect(rect.left, rect.top + remainingScroll(), rect.width, rect.height)
       },
       scroll() {
         if (stopped) return
         if (clock === undefined) { shift.refresh(); return }
         const dx = port.scrollLeft - scrollLeft
-        // The ScrollTimeline already cancels scrolling below the predicted
-        // landing. Only absorb the remaining delta beyond that landing here;
-        // dropping ALL deltas at the clamp let old messages jump mid-flight.
+        // ScrollTimeline 已经抵消了预测落点以下的滚动。
+        // 这里只吸收超过该落点的剩余增量；
+        // 若在钳制处丢弃全部增量，旧消息会在飞行中跳动。
         const dy = timeline === undefined ? port.scrollTop - scrollTop
           : Math.max(0, port.scrollTop - landingTop) - Math.max(0, scrollTop - landingTop)
         scrollLeft = port.scrollLeft
@@ -376,8 +374,8 @@ export function createSendTranscript() {
       },
       adopt(surface) {
         if (stopped || !finished || timeline === undefined || handoff.has(surface)) return
-        // The revealed native bubble must occupy the overlay's compensated
-        // landing, including when an echo is replaced after the flight ends.
+        // 显露出来的原生气泡必须占据覆盖层补偿后的落点，
+        // 包括飞行结束后回显被替换的情况。
         try {
           const correction = releasing ? releaseCorrection(surface) : scrollCorrection(surface)
           handoff.set(surface, correction)
@@ -392,9 +390,9 @@ export function createSendTranscript() {
         if (stopped) return
         finished = true
         shift.adopt(surface)
-        // Keep the visual landing while a delayed native scroll catches up.
-        // Writing scrollTop ourselves would be mistaken for reader navigation
-        // by the Host and could disable its ongoing reply follow policy.
+        // 在延迟到达的原生滚动追上期间保持视觉落点。
+        // 自己写 scrollTop 会被 Host 误认为读者导航，
+        // 可能使它正在进行的回复跟随策略被停用。
         if (timeline === undefined || reachedLanding()) shift.stop()
         else releaseTimer ??= setTimeout(release, 1000)
       },

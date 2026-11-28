@@ -1,9 +1,9 @@
-/** Shared wire vocabulary for the plugin-owned settings RPC channel. */
+/** 插件自有的设置 RPC 通道共用的通信词汇。 */
 
-/** Dedicated, loopback-only RPC channel registered by the Host half. */
+/** 由 Host 半注册的专用 RPC 通道，仅限回环地址。 */
 export const STREAM_SETTINGS_RPC_CHANNEL = '/smooth-stream'
 
-/** Endpoints accepted by {@link STREAM_SETTINGS_RPC_CHANNEL}. */
+/** {@link STREAM_SETTINGS_RPC_CHANNEL} 接受的端点。 */
 export const STREAM_SETTINGS_RPC = {
   read: 'settings.read',
   write: 'settings.write',
@@ -12,47 +12,47 @@ export const STREAM_SETTINGS_RPC = {
   upgrade: 'plugin.upgrade',
 } as const
 
-/** How the active profile supplied this plugin. */
+/** 当前活动 profile 提供本插件的方式。 */
 export type StreamInstallationKind = 'npm' | 'development' | 'unmanaged'
 
-/** Redacted, plugin-owned configuration state returned to the browser. */
+/** 返回给浏览器的、已脱敏的插件自有配置状态。 */
 export interface StreamSettingsView {
-  /** Version of the package currently running in the Host process. */
+  /** 当前运行在 Host 进程中的包版本。 */
   version: string
-  /** Source class of this package in the active profile. */
+  /** 该包在当前活动 profile 中的来源类别。 */
   installation: StreamInstallationKind
-  /** Whether the Host settings provider permits a write. */
+  /** Host 设置提供者是否允许写入。 */
   writable: boolean
-  /** Whether smooth-stream currently owns conversation rendering. */
+  /** smooth-stream 当前是否接管会话渲染。 */
   enabled: boolean
-  /** Whether smooth-stream also owns conversation bottom-follow. */
+  /** smooth-stream 是否同时接管会话的贴底跟随。 */
   controlScroll: boolean
-  /** Smoothing preset for the reveal cadence and follow physics. */
+  /** 用于揭示节奏与跟随物理的平滑预设。 */
   preset: import('./settings.ts').StreamSmoothingPreset
-  /** How the reveal honors the OS reduced-motion preference. */
+  /** 揭示动效如何遵循操作系统的“减少动效”偏好。 */
   motionPreference: import('./settings.ts').StreamMotionPreference
-  /** How the reasoning block folds while it streams. */
+  /** 推理块在流式输出期间的折叠方式。 */
   thinkRunning: import('./fold-policy.ts').FoldState
-  /** How the reasoning block folds once it stops streaming. */
+  /** 推理块停止流式输出后的折叠方式。 */
   thinkSettled: import('./fold-policy.ts').FoldState
-  /** Expanded reasoning-body height. */
+  /** 展开后的推理正文高度。 */
   thinkHeight: import('./fold-policy.ts').FoldHeight
-  /** Whether a completed Turn's process keeps its fold state under plugin control. */
+  /** 已完成的 Turn 的过程内容是否在插件控制下保留折叠状态。 */
   turnFold: import('./fold-policy.ts').FoldOverride
-  /** Whether new answer/thinking text fades into its original color. */
+  /** 新的回答/思考文字是否淡入其原本颜色。 */
   logarithmicFade: boolean
-  /** Whether a fixed npm update command is safe to offer. */
+  /** 是否可以安全地提供固定的 npm 更新命令。 */
   canUpgrade: boolean
 }
 
-/** Debug-only settings returned by the diagnostics RPC. */
+/** 诊断 RPC 返回的仅调试用设置。 */
 export interface StreamDebugSettingsView {
   diagnosticsEnabled?: boolean
   debugEnabled: boolean
   tuning: import('./settings.ts').StreamDebugTuning
 }
 
-/** Successful package update acknowledgement; loading the new code needs a restart. */
+/** 包更新成功的确认；加载新代码需要重启。 */
 export interface StreamUpgradeView {
   restartRequired: true
 }

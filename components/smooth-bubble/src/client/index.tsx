@@ -33,7 +33,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(['slots', 'locale', 'connection'], scope => {
     const connection = scope.get('connection') as unknown as ConnectionHandle
     publishPerformance = report => {
-      // One small upload after the send settles; nothing is sent per frame.
+      // 发送落定后做一次小体积上报；每帧都不发送任何数据。
       void connection.rpc.call(BUBBLE_CHANNEL, 'performance.write', report).catch(() => {})
     }
     const controller = new BubbleSettingsController(createBubbleSettingsApi(connection))

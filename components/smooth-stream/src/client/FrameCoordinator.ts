@@ -1,39 +1,39 @@
 /**
- * FrameCoordinator: unified per-document frame clock and phased layout scheduler.
+ * FrameCoordinator：统一的按文档帧时钟与分阶段 layout 调度器。
  *
- * Replaces competing, uncoordinated rAF loops across text reveal, follow
- * physics, fade painting, and diagnostic sampling. One document owns exactly
- * one live animation frame while any task is active.
+ * 取代文本揭示、跟随物理、渐隐绘制和诊断采样之间相互竞争、
+ * 互不协调的 rAF 循环。只要有任务处于活动状态，一个文档就只拥有
+ * 一个活动的动画帧。
  *
- * Callback order in every frame:
- * 1. Read Phase: requested geometry callbacks when layout is dirty.
- * 2. Simulate Phase: pacing, spring, and follow updates.
- *    A task returns `true` to stay armed for the next frame.
- * 3. Write Phase: optional batched DOM mutation callbacks.
+ * 每一帧的回调顺序：
+ * 1. Read 阶段：layout 被标记为脏时，调用所请求的几何回调。
+ * 2. Simulate 阶段：节奏、弹簧和跟随更新。
+ *    任务返回 `true` 即在下一帧继续保持待命。
+ * 3. Write 阶段：可选的批量 DOM 变更回调。
  *
- * The follow task also measures and writes DOM in its simulate callback to
- * correct geometry before paint. These phases order callbacks; they do not
- * enforce DOM read/write separation or guarantee zero reflow.
+ * 跟随任务还会在其 simulate 回调中测量并写入 DOM，以便在 paint 前
+ * 修正几何。这些阶段只负责排列回调顺序，并不强制 DOM 读写分离，
+ * 也不保证零 reflow。
  *
- * Tasks registered later never overtake earlier ones inside a phase, so a
- * task's relative order is its registration order.
+ * 在同一阶段内，后注册的任务永远不会越过先注册的任务，
+ * 因此任务的相对顺序就是其注册顺序。
  *
- * `requestRead` is the bridge to the previous frame: a task that just wrote
- * layout-affecting DOM (pacing revealed text, mutate() batch) declares that
- * geometry must be re-read at the top of the NEXT frame, before the follow
- * engine simulates. Same-frame follow correction can still require another
- * geometry measurement after a scroll or runway write.
+ * `requestRead` 是通向上一帧的桥梁：刚写入影响 layout 的 DOM
+ * （推进已揭示文本、mutate() 批量操作）的任务，声明几何必须
+ * 在下一帧（NEXT frame）的开头、跟随引擎模拟之前重新读取。
+ * 同一帧内的跟随修正，在 scroll 或 runway 写入之后仍可能需要
+ * 再次进行几何测量。
  */
 
 import { debugRuntime } from './debugRuntime.ts'
 
 export interface FrameTask {
   readonly id: string
-  /** Called if any task marked layout as dirty during the frame cycle. */
+  /** 当帧周期内有任务将 layout 标记为脏时调用。 */
   onRead?: ((now: number) => void) | undefined
-  /** Physics, trajectory, and character pace calculation. Returns true if active. */
+  /** 物理、轨迹与字符推进节奏的计算。处于活动状态时返回 true。 */
   onSimulate?: ((dtMs: number, now: number) => boolean) | undefined
-  /** DOM and visual style mutation phase (transform, text, scrollTop). */
+  /** DOM 与视觉样式变更阶段（transform、text、scrollTop）。 */
   onWrite?: ((now: number) => void) | undefined
 }
 
@@ -44,12 +44,12 @@ export class FrameCoordinator {
   private rafId: number | null = null
   private lastTs: number | null = null
   /**
-   * Owed layout read. Starts false: a fresh coordinator has no unread writes,
-   * and starting dirty would keep the clock armed forever after the first
-   * frame. Consumers declare reads via {@link markLayoutDirty}.
+   * 待偿还的 layout 读取。初始为 false：新建的协调器没有任何未读取的写入，
+   * 而若初始即为脏，时钟在第一帧之后就会一直待命。
+   * 使用方通过 {@link markLayoutDirty} 声明读取需求。
    */
   private layoutDirty = false
-  /** One id per consumer, so an unregister cannot evict a re-registered task. */
+  /** 每个使用方一个 id，使注销操作不会误删重新注册的任务。 */
   private nextTaskId = 0
   private doc: Document
 
@@ -67,7 +67,7 @@ export class FrameCoordinator {
   }
 
   /**
-   * Mark that a DOM or geometry change requires a layout read next frame.
+   * 标记 DOM 或几何发生变化，需要在下一帧读取 layout。
    */
   markLayoutDirty(): void {
     this.layoutDirty = true
@@ -75,16 +75,16 @@ export class FrameCoordinator {
   }
 
   /**
-   * Declare that geometry written since the last frame must be re-read at the
-   * top of the next one, and keep the clock running for it.
+   * 声明自上一帧以来写入的几何必须在下一帧开头重新读取，
+   * 并为此保持时钟运行。
    */
   requestRead(): void {
     this.markLayoutDirty()
   }
 
   /**
-   * Register or replace an animation/render task. Returns the task id to hand
-   * back to {@link unregisterTask}.
+   * 注册或替换动画/渲染任务。返回任务 id，
+   * 以便回传给 {@link unregisterTask}。
    */
   registerTask(task: Omit<FrameTask, 'id'> & { id?: string }): string {
     const id = task.id ?? `frame-task-${this.nextTaskId++}`
@@ -94,7 +94,7 @@ export class FrameCoordinator {
   }
 
   /**
-   * Unregister a task when its stream completes or the element unmounts.
+   * 当任务的流完成或元素卸载时注销该任务。
    */
   unregisterTask(id: string | null | undefined): void {
     if (id === null || id === undefined) return
@@ -112,44 +112,43 @@ export class FrameCoordinator {
 
       if (this.lastTs === null) {
         this.lastTs = now
-        // First frame after an idle gap only establishes the time base.
+        // 空闲间隔后的第一帧只用于建立时间基准。
         this.ensureLoop()
         return
       }
 
       const frameIntervalMs = Math.max(0, now - this.lastTs)
-      // Clamp frame delta between 1ms and 100ms to avoid physics explosions
-      // during main-thread hiccups.
+      // 将帧间隔限制在 1ms 到 100ms 之间，避免主线程卡顿时
+      // 物理计算出现爆炸性变化。
       const dtMs = Math.max(1, Math.min(frameIntervalMs, 100))
       this.lastTs = now
 
       const profiling = debugRuntime.isEnabled()
       const workStart = profiling ? performance.now() : 0
-      // 1. Read phase (only when some task declared layout dirty).
+      // 1. Read 阶段（仅在某个任务声明 layout 为脏时执行）。
       if (this.layoutDirty) {
         this.layoutDirty = false
         for (const task of this.tasks.values()) task.onRead?.(now)
       }
       const readEnd = profiling ? performance.now() : 0
 
-      // 2. Simulate phase (pacing step, spring, lag, bucket math).
+      // 2. Simulate 阶段（节奏步进、弹簧、滞后、分桶计算）。
       let anyActive = false
       for (const task of this.tasks.values()) {
         if (task.onSimulate?.(dtMs, now) === true) anyActive = true
       }
       const simulateEnd = profiling ? performance.now() : 0
 
-      // 3. Write phase (transforms, text nodes, CSS variables, scrollTop).
+      // 3. Write 阶段（transform、文本节点、CSS 变量、scrollTop）。
       for (const task of this.tasks.values()) task.onWrite?.(now)
       if (profiling) {
         const workEnd = performance.now()
         const readMs = readEnd - workStart
         const simulateMs = simulateEnd - readEnd
         const writeMs = workEnd - simulateEnd
-        // The split is kept, not just measured and dropped: it is the only
-        // way to tell a frame that spent its time re-measuring geometry from
-        // one that spent it writing style, and the diagnostics snapshot
-        // surfaces it (`__DSH_SMOOTH_STREAM_DIAGNOSTICS__.snapshot()`).
+        // 这些耗时拆分会被保留，而非仅测量后丢弃：这是区分
+        // 一帧的时间是花在重新测量几何上、还是花在写样式上的唯一方法，
+        // 诊断快照会将其呈现出来（`__DSH_SMOOTH_STREAM_DIAGNOSTICS__.snapshot()`）。
         debugRuntime.recordFrameWork(readMs, simulateMs, writeMs, this.tasks.size)
         if (workEnd - workStart >= 8) {
           const name = 'dsh-smooth-output-work'
@@ -158,20 +157,19 @@ export class FrameCoordinator {
           } })
           performance.clearMeasures(name)
         }
-        // The browser's own layout cost.
+        // 浏览器自身的 layout 开销。
         //
-        // The plugin's own work is a rounding error next to it — measured at
-        // 0.01ms against a 12ms frame — so the browser's style and layout
-        // time is the only thing left that can explain a slow frame. Reading
-        // a layout property forces the browser to bring layout up to date, so
-        // the time the read takes IS the layout cost of the current DOM.
+        // 插件自身的工作量与之相比微不足道——实测在 12ms 的帧中仅占
+        // 0.01ms——因此浏览器的样式与 layout 耗时是唯一能解释慢帧的因素。
+        // 读取一个 layout 属性会强制浏览器将 layout 更新到最新，
+        // 所以这次读取所花的时间就是当前 DOM 的 layout 开销。
         const layoutStart = performance.now()
         void document.documentElement.scrollHeight
         debugRuntime.recordLayoutCost(performance.now() - layoutStart)
       }
 
-      // Stay armed while a task is active, while a pending read is owed, or
-      // while callers keep the clock explicitly running.
+      // 只要有任务处于活动状态、有待偿还的读取，或调用方显式
+      // 保持时钟运行，就继续保持待命。
       if ((anyActive || this.layoutDirty) && this.rafId === null) {
         this.ensureLoop()
       } else if (!anyActive && !this.layoutDirty) {
@@ -192,22 +190,21 @@ export class FrameCoordinator {
   }
 
   /**
-   * Whether this document currently owns a live, still-needed animation
-   * frame. A frame that is merely draining an owed read with no registered
-   * task left is not considered active work.
+   * 此文档当前是否拥有一个活动的、仍然需要的动画帧。
+   * 仅用于清偿待偿还读取、且已无注册任务的帧不算作活动工作。
    */
   get active(): boolean {
     return this.rafId !== null && (this.tasks.size > 0 || this.layoutDirty)
   }
 
-  /** Number of registered tasks; used by tests to pin the single-clock contract. */
+  /** 已注册任务的数量；测试用它来固化单时钟约定。 */
   get taskCount(): number {
     return this.tasks.size
   }
 
   /**
-   * Release every task, drop any owed read, and stop the clock. Used by tests
-   * for isolation; production consumers unregister their own task.
+   * 释放所有任务、丢弃待偿还的读取并停止时钟。测试用它来实现隔离；
+   * 生产环境的调用方会自行注销各自的任务。
    */
   shutdown(): void {
     this.tasks.clear()

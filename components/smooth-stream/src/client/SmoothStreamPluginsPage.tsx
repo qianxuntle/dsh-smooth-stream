@@ -1,18 +1,18 @@
-/** Reuse the settings controls inside the sidebar's bundle detail page. */
+/** 在侧边栏的 bundle 详情页内复用这些设置控件。 */
 import type { ReactElement } from 'react'
 
 import { SmoothStreamCard, type SmoothStreamCardProps } from './SmoothStreamCard.tsx'
 import { en, zh, type SmoothStreamLocaleKey } from './locales.ts'
 
-/** Props the renderer binds for an entry of the sidebar Plugins page. */
+/** 渲染器为侧边栏 Plugins 页中的一个条目绑定的 Props。 */
 export interface SmoothStreamPluginsPageProps extends SmoothStreamCardProps {
-  /** Which face the Plugins page is asking for. */
+  /** Plugins 页请求的是哪一种呈现形式。 */
   view?: 'summary' | 'page' | string
 }
 
 /**
- * Locale reader for the no-framework path: the offline verifier renders this
- * component directly, and the slot binding supplies `t` everywhere else.
+ * 无框架路径下的 locale 读取器：离线校验器会直接渲染该
+ * 组件，其余场景由 slot 绑定提供 `t`。
  */
 function fallbackTranslator(key: SmoothStreamLocaleKey): string {
   const englishDocument = typeof document !== 'undefined'
@@ -20,7 +20,7 @@ function fallbackTranslator(key: SmoothStreamLocaleKey): string {
   return (englishDocument ? en : zh)[key]
 }
 
-/** Render the expanded form; the Harness page supplies its own heading. */
+/** 渲染展开形式；Harness 页面自带标题。 */
 export function SmoothStreamPluginsPage(props: SmoothStreamPluginsPageProps): ReactElement {
   if (props.view === 'summary') {
     const t = typeof props.t === 'function' ? props.t : fallbackTranslator

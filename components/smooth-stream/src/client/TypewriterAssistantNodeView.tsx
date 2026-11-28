@@ -28,12 +28,12 @@ type AssistantProps = ChatNodeViewProps<'assistant-step'>
 type MarkdownProps = Pick<ComponentProps<typeof MarkdownText>, 'labels' | 'fileMentions' | 'text'>
 
 /**
- * Kernel seat for one expanded reasoning body. The takeover never names the
- * registry key itself: `index.ts` dispatches the kernel's
- * `conversation.chat.reasoning.body` child slot and hands the result here.
- * @param text - the reasoning text to render, already smoothed.
- * @param running - whether this block is still the streaming tail.
- * @returns the kernel's own body contribution.
+ * 单个展开推理正文的 Kernel 插槽。接管方从不自己写出 registry key：
+ * `index.ts` 分发 kernel 的 `conversation.chat.reasoning.body` 子插槽，
+ * 并把结果交给这里。
+ * @param text - 要渲染的推理文本，已做平滑处理。
+ * @param running - 该块是否仍处于流式尾部。
+ * @returns kernel 自身的正文贡献。
  */
 export type ReasoningBodySeat = (text: string, running: boolean) => ReactNode
 
@@ -52,12 +52,11 @@ function usePrefersReducedMotion(): boolean {
 }
 
 /**
- * Resolve whether the reveal engine should stay off for this view. The OS
- * preference wins only in `auto` mode: `force-smooth` keeps the engine on
- * machines where a system-wide reduce-motion switch (or a forced browser
- * flag) would otherwise silently bypass smoothing, and `force-reduced`
- * disables it even when the OS asks for motion. Credit: three-state design
- * proposed by @Zn-Dk in #21/#22.
+ * 判定该视图下揭示引擎是否应保持关闭。只有在 `auto` 模式下系统偏好才
+ * 生效：`force-smooth` 会在这类机器上保持引擎开启——这些机器上系统级
+ * 的减弱动效开关（或浏览器强制 flag）原本会静默绕过平滑，而
+ * `force-reduced` 即使在系统要求动效时也将其禁用。致谢：三态设计由
+ * @Zn-Dk 在 #21/#22 中提出。
  */
 function useMotionReduced(preference: StreamMotionPreference): boolean {
   const system = usePrefersReducedMotion()
@@ -69,19 +68,19 @@ function useMotionReduced(preference: StreamMotionPreference): boolean {
 interface AnimatedMarkdownTextProps extends MarkdownProps {
   streaming: boolean
   logarithmicFade: boolean
-  /** Whether the resolved reduced-motion gate keeps the reveal engine off. */
+  /** 经解析的减弱动效开关是否会让揭示引擎保持关闭。 */
   motionReduced: boolean
   followSpeedCpsRef?: { current: number } | undefined
   followRevealedCharsRef?: { current: number } | undefined
   followRevealScaleRef?: { current: number } | undefined
   onPredictiveChange?: ((predictive: boolean) => void) | undefined
-  /** Reports whether the final text arm still has visible reveal work. */
+  /** 报告最终文本分支是否仍有可见的揭示工作。 */
   onRevealActivityChange?: ((active: boolean) => void) | undefined
   preset: StreamSmoothingPreset
   shouldHoldBack: () => boolean
 }
 
-/** Conservative fallback before the streaming Markdown tail has geometry. */
+/** 在流式 Markdown 尾部尚未获得几何信息之前的保守回退值。 */
 const PREDICTIVE_WRAP_FALLBACK_CHARS = 32
 const STREAM_ANNOUNCEMENT_INTERVAL_MS = 800
 const STREAM_ANNOUNCEMENT_MAX_CHARS = 320
@@ -104,7 +103,7 @@ function approximateInlineWidth(text: string, emPx: number): number {
 }
 
 
-/** Whether buffered source can reach a new visual line before it drains. */
+/** 缓冲的源文本在排空之前是否可能跨到新的可视行。 */
 function pendingTextCanGrow(
   root: HTMLElement | null,
   visibleText: string,
@@ -136,14 +135,14 @@ function announcementChunkEnd(source: string, start: number): number {
   return hardEnd
 }
 
-/** Pace screen-reader updates independently from visual reveal frames. */
+/** 让屏幕阅读器的更新节奏独立于可视揭示帧。 */
 interface StreamAnnouncementState {
   text: string
   revision: number
   present: boolean
 }
 
-/** A commit-driven live region isolated from the visible Markdown subtree. */
+/** 由 commit 驱动的 live region，与可见的 Markdown 子树隔离。 */
 const StreamAnnouncement = memo(function StreamAnnouncement({
   text,
   active,
@@ -270,29 +269,24 @@ const StreamAnnouncement = memo(function StreamAnnouncement({
 })
 
 /**
- * Smooth streaming text arm. While the reply runs, the accumulated source is
- * revealed through the smoother at a rate that tracks the model's arrival
- * and rendered by the Harness `MarkdownText`
- * streaming arm (incremental parse, frozen non-tail blocks), so there is no
- * raw-text tail and no text-to-markdown swap: the tree stays markdown
- * throughout. The outer assistant owner follows all text growth, including
- * the final drain, so wraps glide without a completion handoff. Once the
- * queue drains, the settled full parse (KaTeX math, fence highlighting, file
- * mentions) swaps in exactly once.
+ * 平滑流式文本分支。回复进行期间，累积的源文本经平滑器按跟踪模型到达
+ * 的速度揭示，并由 Harness `MarkdownText` 的流式分支渲染（增量解析、
+ * 冻结非尾部块），因此既没有裸文本尾部，也没有 text-to-markdown 切换：
+ * 整棵树全程保持 markdown。外层 assistant owner 跟随所有文本增长，包括
+ * 最终的排空，因此换行无需在完成时交接即可平滑滑动。队列排空后，稳定
+ * 的完整解析（KaTeX 数学、fence 高亮、文件提及）恰好切换一次。
  */
 /**
- * MEMOIZED, and that is the point.
+ * 经过 MEMO 化，而这正是关键。
  *
- * A long conversation keeps one answer body per turn, and the Markdown
- * subtree under it is the most expensive thing in the document. Without the
- * memo, every reveal commit re-rendered EVERY historical answer body: the
- * real app measured ~63ms of render work before the streaming answer was
- * even reached, which was the entire frame budget.
+ * 长对话中每轮保留一个回答正文，而其下的 Markdown 子树是文档中最贵的
+ * 部分。没有 memo 时，每次揭示 commit 都会重新渲染每一个历史回答正文：
+ * 真实应用测得，在还没渲染到流式回答之前就已产生约 63ms 的渲染工作，
+ * 这已是整个帧预算。
  *
- * Every prop is stable by construction — the text is a string, the labels
- * and mentions are memoized, the callbacks are `useCallback`/`useMemo` with
- * no dependencies — so a settled answer now bails out of the render
- * completely.
+ * 每个 prop 在构造上都是稳定的——文本是字符串，labels 与 mentions 已
+ * memo 化，回调是无依赖的 `useCallback`/`useMemo`——因此已稳定的回答
+ * 现在会完全跳过渲染。
  */
 const AnimatedMarkdownText = memo(function AnimatedMarkdownText({
   text,
@@ -333,12 +327,11 @@ const AnimatedMarkdownText = memo(function AnimatedMarkdownText({
   useLogarithmicFade(followRootRef, logarithmicFade && !reduced, live, speedCpsRef)
 
   /**
-   * Render+commit cost of the answer path.
+   * 回答路径的渲染+提交开销。
    *
-   * The answer grows on every reveal commit, and the Markdown renderer is
-   * handed the whole text each time. This measures that cost separately
-   * from the reasoning path, so a slow frame can be attributed to the one
-   * that is actually slow.
+   * 每次揭示 commit 时回答都会增长，而每次都会把整段文本交给 Markdown
+   * 渲染器。这里把该开销与推理路径分开度量，从而能把慢帧归因到真正慢
+   * 的那条路径上。
    */
   const answerRenderStartedAtRef = useRef(0)
   answerRenderStartedAtRef.current = performance.now()
@@ -374,16 +367,15 @@ const AnimatedMarkdownText = memo(function AnimatedMarkdownText({
     onRevealActivityChange?.(live)
   }, [live, onRevealActivityChange])
 
-  // The stream closed: keep revealing the remaining queue, then swap to the
-  // settled parse exactly once. The markdown tree stays mounted until then.
+  // 流已关闭：继续揭示剩余队列，然后恰好切换一次到稳定的解析结果。
+  // 在此之前 markdown 树保持挂载。
   useEffect(() => {
     if (typing && !streaming && shown.length === text.length) setTyping(false)
   }, [shown, streaming, text, typing])
 
-  // A row can mount before the projection flips its assistant step to
-  // `running`, which would freeze `typing` at false forever and leave the
-  // reveal engine off for the whole reply. Re-arm on the rising edge so late
-  // stream starts are still smoothed. (Adopted from #22 by @Zn-Dk.)
+  // 行可能在投影把 assistant step 翻转为 `running` 之前就挂载，这会让
+  // `typing` 永远冻结在 false，使整个回复期间揭示引擎都处于关闭状态。
+  // 在上升沿重新激活，让晚到的流式启动仍能被平滑。（采纳自 @Zn-Dk 的 #22。）
   useEffect(() => {
     if (streaming) setTyping(true)
   }, [streaming])
@@ -393,9 +385,8 @@ const AnimatedMarkdownText = memo(function AnimatedMarkdownText({
   return (
     <div ref={followRootRef} className={css.follow} data-follow-text="">
       <MarkdownText
-        // `shown` stays authoritative through the completion drain: the
-        // settled parse swaps in only when the queue has actually emptied.
-        // Rendering `text` early bypasses the drain and teleports the tail.
+        // `shown` 在完成排空期间始终保持权威：只有队列真正排空后才换上
+        // 稳定的解析结果。提前渲染 `text` 会绕过排空，让尾部瞬移。
         text={live ? markdownShown : text}
         streaming={live}
         labels={labels}
@@ -420,11 +411,10 @@ function imageLabels(t: AssistantProps['t']): MessageImageLabels {
 }
 
 /**
- * Apply searchable hidden state without unmounting a stable subtree 鈥?the
- * Host's completion fold hides the answer-inline reasoning this way, so the
- * takeover renderer must reproduce it to stay inside the contract: the row
- * disappears into the Host's process summary and comes back on find-in-page.
- * (Mirrors the Harness chat kit's `useSearchableHidden`.)
+ * 应用可搜索的隐藏状态，而不卸载稳定的子树——Host 的完成折叠就是这样
+ * 隐藏回答内联推理的，因此接管渲染器必须复现该行为才能留在契约之内：
+ * 该行消失进 Host 的 process summary，并在页内查找时重新出现。
+ * （对应 Harness chat kit 的 `useSearchableHidden`。）
  */
 function useSearchableHidden(
   hidden: boolean,
@@ -451,11 +441,10 @@ function useSearchableHidden(
 }
 
 /**
- * One answer-inline reasoning block wrapped in the Host's fold contract. The
- * Host computes the fold decision (turn closed, compact transcript, this node
- * is the answer) and delivers it through the `turnProcess` owner prop; when
- * folded the block hides into the Host's "thought" summary row instead of
- * staying mounted above the answer.
+ * 一个按 Host 折叠契约包装的回答内联推理块。Host 计算折叠决策（轮次已
+ * 关闭、紧凑 transcript、该节点即回答），并通过 `turnProcess` owner prop
+ * 下发；被折叠时，该块隐藏进 Host 的 "thought" summary 行，而不是继续
+ * 挂载在回答上方。
  */
 function FoldableReasoning({
   hidden,
@@ -475,11 +464,11 @@ function FoldableReasoning({
 }
 
 /**
- * Whether a code unit is whitespace `String.prototype.trimEnd` would strip.
+ * 某个 code unit 是否属于 `String.prototype.trimEnd` 会去掉的空白。
  *
- * Covers ASCII whitespace plus the separators and no-break spaces that reach a
- * streamed model reply, so {@link latestLine} trims exactly what `trimEnd()`
- * did without ever materialising the trimmed copy.
+ * 覆盖 ASCII 空白，以及流式模型回复中会出现的分隔符与不换行空格，
+ * 使 {@link latestLine} 精确裁掉与 `trimEnd()` 相同的内容，且从不需要
+ * 真正生成裁剪后的副本。
  */
 function isTrailingWhitespace(code: number): boolean {
   return code === 0x20 // space
@@ -493,18 +482,17 @@ function isTrailingWhitespace(code: number): boolean {
     || code === 0xfeff // zero-width no-break space
 }
 
-// Preview only: the body always retains every source code unit for selection.
+// 仅供预览：正文始终保留每个源码 code unit，以便选中复制。
 const THINK_SUMMARY_CHARS = 320
 const THINK_CHUNK_CHARS = 2048
 /**
- * Longest tail the boundary measurement will look at.
+ * 边界测量会检查的最长尾部。
  *
- * The measurement binary-searches the tail with Range geometry probes, and
- * the first probe has to lay the tail's whole text node out — so its cost
- * grows with the tail. Measured in the real app, a 50k-character tail cost
- * 22-51ms in a single commit, which is a dropped frame on its own. A tail
- * this long only appears when the producer outran the reveal; the cheap
- * fixed-offset fallback freezes it instead, at no layout cost.
+ * 测量用 Range 几何探测对尾部做二分查找，而第一次探测必须把尾部的整个
+ * 文本节点排版出来——因此其开销随尾部增长。在真实应用中测得，5 万字符
+ * 的尾部在单次 commit 中耗时 22-51ms，本身就足以掉一帧。这么长的尾部
+ * 只会在生产者跑得比揭示更快时出现；此时廉价的固定偏移回退会将其冻结，
+ * 且不产生任何 layout 开销。
  */
 const THINK_MEASURE_MAX_CHARS = 16384
 const THINK_BIDI_PATTERN = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u202a-\u202e\u2066-\u2069]/u
@@ -539,16 +527,16 @@ const FrozenThinkingChunks = memo(function FrozenThinkingChunks({ chunks }: { ch
   ))}</>
 })
 
-/** Return a source-codepoint boundary, never the low half of an emoji. */
+/** 返回源码码点边界，绝不落在 emoji 的低位半区。 */
 function thinkingCodepointStart(text: string, offset: number): number {
   return offset > 0 && isHighSurrogate(text.charCodeAt(offset - 1)) ? offset - 1 : offset
 }
 
-/** Read ONLY: all promotions use the same unmodified tail layout. */
+/** 只读：所有晋升都使用同一份未经修改的尾部 layout。 */
 function measuredThinkingBoundaries(node: Text, text: string): number[] | null {
-  // A new block is also a new bidi paragraph. Line geometry alone cannot prove
-  // equivalent bidi resolution across it, so retain inline layout for RTL and
-  // explicit bidi controls rather than silently change their presentation.
+  // 新块同时也是新的 bidi 段落。仅凭行几何无法证明跨块的 bidi 解析等价，
+  // 因此对 RTL 和显式 bidi 控制符保留 inline layout，而不是悄悄改变其
+  // 呈现方式。
   if (THINK_BIDI_PATTERN.test(text)) return null
   const range = node.ownerDocument.createRange()
   if (typeof range.getBoundingClientRect !== 'function') return null
@@ -564,15 +552,13 @@ function measuredThinkingBoundaries(node: Text, text: string): number[] | null {
   }
   const boundaries: number[] = []
   let start = 0
-  // The whole tail is measured in ONE pass, and the result is frozen in one
-  // write: measuring a boundary at a time would chain a state update per
-  // boundary, and React's nested-update limit would reject the chain.
+  // 整个尾部在一次遍历中测量，结果在一次写入中冻结：逐个边界测量会为
+  // 每个边界串上一次 state update，而 React 的嵌套更新上限会拒绝这条链。
   //
-  // The cost of a pass is the cost of laying the tail's text node out, which
-  // grows with the tail. `THINK_MEASURE_MAX_CHARS` bounds it: a tail longer
-  // than that is not measured at all, and the cheap fixed-offset fallback
-  // freezes it instead. A tail that long only appears when the producer
-  // outran the reveal, and freezing it inline is both safe and immediate.
+  // 一次遍历的开销就是尾部文本节点排版的开销，它随尾部增长。
+  // `THINK_MEASURE_MAX_CHARS` 对此设限：超过该长度的尾部完全不测量，改由
+  // 廉价的固定偏移回退将其冻结。这么长的尾部只会在生产者跑得比揭示更快
+  // 时出现，将其内联冻结既安全又即时。
   while (text.length - start > THINK_CHUNK_CHARS * 2) {
     const target = thinkingCodepointStart(text, start + THINK_CHUNK_CHARS)
     const top = topAt(target)
@@ -582,8 +568,8 @@ function measuredThinkingBoundaries(node: Text, text: string): number[] | null {
       reportHotPath('think.chunkMeasure', performance.now() - probeStart)
       return null
     }
-    // Find the first source character on target's ACTUAL visual line, not a
-    // guessed width or a fixed source boundary. No layout writes in this loop.
+    // 找到 target 实际可视行上的第一个源字符，而不是猜测的宽度或固定的
+    // 源码边界。此循环中没有任何 layout 写入。
     let low = start
     let high = target
     while (low < high) {
@@ -599,7 +585,7 @@ function measuredThinkingBoundaries(node: Text, text: string): number[] | null {
     }
     const boundary = thinkingCodepointStart(text, low)
     const before = boundary > 0 ? topAt(thinkingCodepointStart(text, boundary - 1)) : null
-    // Refuse ambiguous/non-monotone geometry rather than introduce a wrap.
+    // 宁可拒绝有歧义/非单调的几何，也不要引入一次换行。
     if (boundary <= start || topAt(boundary) !== top || before === null || before >= top - 0.5
       || (text[boundary - 1] === '\r' && text[boundary] === '\n')) {
       reportHotPath('think.chunkMeasure.probes', probes)
@@ -614,24 +600,24 @@ function measuredThinkingBoundaries(node: Text, text: string): number[] | null {
   return boundaries
 }
 
-/** A bounded live formatting context, with immutable, measured line-start blocks. */
+/** 有界的实时格式化上下文，带不可变、已测量的行首块。 */
 const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) {
   const tailRef = useRef<HTMLSpanElement>(null)
   const [frozen, setFrozen] = useState<ThinkingChunks>(emptyThinkingChunks)
   const [layoutRevision, setLayoutRevision] = useState(0)
-  // The text currently in the live tail, the frozen offset it starts at, and
-  // the source it was last synced against.
+  // 当前位于实时尾部中的文本、其起始的冻结偏移，以及它上次同步所依据的
+  // 源文本。
   const tailStateRef = useRef({ length: 0, start: -1, source: '' })
   const extendsFrozenSource = shown.startsWith(frozen.source)
-  // Only the new tail can introduce bidi characters after an append. Retain the
-  // full-prefix check so corrections (including equal-length edits) still reset.
+  // 追加之后，只有新的尾部可能引入 bidi 字符。保留全前缀检查，使更正
+  // （包括等长编辑）仍然触发重置。
   const bidiParagraph = extendsFrozenSource
     ? frozen.hasBidi || THINK_BIDI_PATTERN.test(shown.slice(frozen.source.length))
     : THINK_BIDI_PATTERN.test(shown)
   const append = extendsFrozenSource
     && (!bidiParagraph || !frozen.chunks.some(chunk => chunk.isolated))
   const next = append ? frozen : emptyThinkingChunks()
-  // Corrections, including equal-length replacements, must not paint old text.
+  // 更正，包括等长替换，绝不能把旧文本画出来。
   if (!append) setFrozen(next)
 
   useLayoutEffect(() => {
@@ -653,8 +639,8 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
     observer?.observe(body)
     const fonts = body.ownerDocument.fonts
     fonts?.addEventListener('loadingdone', reset)
-    // Only selections wholly inside this body are overridden. Range.toString
-    // retains original source newlines instead of CSS block clipboard breaks.
+    // 只接管完全位于该正文内的选区。Range.toString 会保留原始源码换行，
+    // 而不是 CSS 块级剪贴板换行。
     const copy = (event: ClipboardEvent): void => {
       const selection = body.ownerDocument.getSelection()
       if (event.clipboardData === null || selection === null || selection.rangeCount !== 1 || selection.isCollapsed) return
@@ -672,19 +658,16 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
   }, [])
 
   /**
-   * Keep the live tail's DOM text in step with `shown`.
+   * 让实时尾部的 DOM 文本与 `shown` 保持同步。
    *
-   * The tail must APPEND, never be replaced. React writing the whole tail
-   * string into the span re-set the text node's VALUE on every reveal commit,
-   * and a text node's value change re-shapes and re-line-breaks the WHOLE
-   * node. The capped body's tail runs to a few thousand characters, so that
-   * was thousands of glyphs re-shaped and re-broken into lines on every
-   * commit, at the reveal cadence — work that grows with the reasoning text
-   * and exists only while the body is expanded.
+   * 尾部必须追加，绝不能被替换。React 把整段尾字符串写入 span，会在每次
+   * 揭示 commit 时重设文本节点的 VALUE，而文本节点值的变化会重新整形并
+   * 重新断行整个节点。有上限的正文尾部会达到数千字符，那意味着每次 commit
+   * （按揭示节奏）都有数千个字形被重新整形、重新断行——这些工作随推理文本
+   * 增长，且只在正文展开时存在。
    *
-   * Appending the delta keeps the browser's shaping of the untouched prefix.
-   * A frozen boundary moves the tail's start, and then the tail genuinely
-   * shrinks, so that case replaces the text outright.
+   * 追加增量可保留浏览器对未触碰前缀的整形结果。冻结边界会移动尾部的
+   * 起点，此时尾部确实缩短，因此该情况直接整体替换文本。
    */
   useLayoutEffect(() => {
     const tailWriteStart = performance.now()
@@ -701,9 +684,8 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
       state.source = ''
     }
     const textNode = node as Text
-    // The tail may only be APPENDED to when the source really is an extension
-    // of what it was last synced against. A correction (the producer sending
-    // different text) must never leave stale characters on screen.
+    // 只有当源文本确实是上次同步内容的延伸时才允许追加尾部。更正（生产者
+    // 发送了不同文本）绝不能把过时字符留在屏幕上。
     const pureAppend = state.source !== ''
       && shown.length >= state.source.length
       && shown.startsWith(state.source)
@@ -716,7 +698,7 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
       reportHotPath('think.tailAppend', performance.now() - tailWriteStart)
       return
     }
-    // The frozen boundary moved, or the source was corrected: rewrite it.
+    // 冻结边界移动了，或源文本被更正：整段重写。
     const desired = shown.slice(next.end)
     textNode.data = desired
     state.length = desired.length
@@ -739,7 +721,7 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
     reportHotPath('think.chunkMeasure.textLen', text.length)
     const boundaries = measured ?? []
     if (measured === null) {
-      // JSDOM/hidden/nonmeasurable layout: immutable INLINE chunks only.
+      // JSDOM/隐藏/不可测量的 layout：仅使用不可变的 INLINE 块。
       let end = 0
       while (text.length - end > THINK_CHUNK_CHARS * 2) {
         end = thinkingCodepointStart(text, end + THINK_CHUNK_CHARS)
@@ -753,7 +735,7 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
       chunks.push({ text: text.slice(start, end), isolated: measured !== null })
       start = end
     }
-    // Exactly one write, after every geometry read has completed.
+    // 在所有几何读取完成后，恰好写入一次。
     setFrozen({ source: shown, end: next.end + start, chunks, hasBidi: bidiParagraph })
   }, [shown, next, layoutRevision])
 
@@ -761,17 +743,15 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
 })
 
 /**
- * Which renderer draws a streaming reasoning body.
+ * 由哪个渲染器绘制流式推理正文。
  *
- * `host` (the default) keeps the Host's own body for the whole block: the
- * Host's Markdown rendering, its translation, and everything else it brings.
- * The plugin's `smooth` body renders the reasoning as plain text and is much
- * cheaper per commit, but it gives up the Host's rendering — which is a
- * visible change to how a reasoning block reads, so it is opt-in.
+ * `host`（默认）在整个块期间保留 Host 自己的正文：Host 的 Markdown 渲染、
+ * 其翻译，以及它带来的一切。插件的 `smooth` 正文以纯文本渲染推理，每次
+ * commit 的开销低得多，但放弃了 Host 的渲染——这会明显改变推理块的阅读
+ * 方式，因此需要显式开启。
  *
- * Read from `localStorage` so it can be switched in a running window, but
- * read ONCE per component: a synchronous storage read on every render would
- * be pure overhead on the hot path.
+ * 从 `localStorage` 读取，以便在运行中的窗口里切换，但每个组件只读一次：
+ * 每次渲染都同步读存储纯属热路径上的额外开销。
  */
 function readBodyRenderer(): 'smooth' | 'host' {
   try {
@@ -783,8 +763,8 @@ function readBodyRenderer(): 'smooth' | 'host' {
 }
 
 function latestLine(text: string): string {
-  // Both scan and allocation are bounded even for a huge single line or a
-  // whitespace burst. This is only the disclosure preview, never the body.
+  // 即使是超长的单行或大段空白，扫描与分配也都设有上限。这里只是折叠头
+  // 预览，绝不是正文。
   const floor = Math.max(0, text.length - THINK_SUMMARY_CHARS)
   let end = text.length
   while (end > floor && isTrailingWhitespace(text.charCodeAt(end - 1))) end -= 1
@@ -796,21 +776,17 @@ function latestLine(text: string): string {
 }
 
 /**
- * Built-in Think disclosure with a smoothed `text` feed. Chevron and row
- * click stay on the disclosure chrome, which the plugin's AnimatedDisclosure
- * renders with a height-animated body (the harness primitive would mount and
- * unmount it, which cannot glide). The row opens only while this block is
- * the streaming tail and closes as soon as thinking ends 鈥?a later block,
- * or the assistant node settling 鈥?not when the rest of the reply is
- * still streaming.
+ * 内置 Think 折叠块，接收平滑后的 `text` 数据流。chevron 与整行点击仍由
+ * 折叠块外壳处理，插件的 AnimatedDisclosure 以高度动画的正文渲染它
+ * （harness 原语会挂载再卸载正文，无法平滑滑动）。只有当该块是流式尾部
+ * 时该行才展开，思考一结束就关闭——无论是后面出现新块，还是 assistant
+ * 节点稳定下来——而不是等回复其余部分仍在流式时就关闭。
  *
- * MEMOIZED, and that is the point: a long conversation keeps one of these per
- * reasoning block, and every reveal commit re-renders the transcript. Without
- * the memo, each of those blocks re-rendered with it — measured in the real
- * app, 82 collapsed blocks cost ~23ms of React work on EVERY commit, which
- * was the whole frame budget. Every prop is stable by construction (a string,
- * a boolean, a ref, or a memoized object), so an unchanged block now bails
- * out of the render entirely.
+ * 经过 MEMO 化，而这正是关键：长对话中每个推理块都保留一个这样的组件，
+ * 而每次揭示 commit 都会重新渲染 transcript。没有 memo 时，每个块都会随之
+ * 重渲染——在真实应用中测得，82 个折叠块在每一次 commit 上都耗费约 23ms
+ * 的 React 工作，正好吃满整个帧预算。每个 prop 在构造上都是稳定的（字符串、
+ * 布尔值、ref 或已 memo 的对象），因此未变的块现在会完全跳过渲染。
  */
 const AnimatedReasoning = memo(function AnimatedReasoning({
   text,
@@ -830,24 +806,22 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
   text: string
   running: boolean
   preset: StreamSmoothingPreset
-  /** Per-phase disclosure and expanded height for this reasoning block. */
+  /** 该推理块在各阶段的折叠状态与展开高度。 */
   thinkFold: ThinkFoldPolicy
   motionReduced: boolean
   logarithmicFade: boolean
   shouldHoldBack: () => boolean
   followSpeedCpsRef?: { current: number } | undefined
   followRevealScaleRef?: { current: number } | undefined
-  /** 0.1.x single rows snap the auto-close and let their follower absorb the step; on 0.2.x the collapse lands exactly at the ownership handoff, so it must glide. */
+  /** 0.1.x 的单行会瞬间完成自动关闭，让 follower 吸收高度阶跃；0.2.x 上折叠恰好落在所有权交接处，因此必须平滑滑动。 */
   snapAutoCollapse: boolean
-  /** Whether this reasoning block belongs to the active or latest turn (for lazy translation gating). */
+  /** 该推理块是否属于活跃或最新的轮次（用于 lazy 翻译门控）。 */
   eager?: boolean | undefined
   /**
-   * Kernel seat for the expanded reasoning body, present only when a feature
-   * other than the kernel's own default replaced
-   * `conversation.chat.reasoning.body`. The takeover then renders that
-   * contribution instead of its own body, so host-native translations and any
-   * later reasoning-body feature keep working; the plugin's own display-layer
-   * translation stays out of the way while it does.
+   * 展开推理正文的 Kernel 插槽，仅当 kernel 自身默认实现之外的特性替换了
+   * `conversation.chat.reasoning.body` 时才存在。此时接管渲染器会渲染该
+   * 贡献而非自己的正文，从而让 host 原生翻译及后续的推理正文特性继续生效；
+   * 在此期间插件自己的显示层翻译会让路。
    */
   renderBody?: ReasoningBodySeat | undefined
   t: AssistantProps['t']
@@ -857,29 +831,26 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
   const [autoClosed, setAutoClosed] = useState(false)
   const summaryRef = useRef<HTMLSpanElement>(null)
   const fadeRootRef = useRef<HTMLDivElement>(null)
-  // The custom thinking auto-scroll drives the SAME node as the logarithmic
-  // fade, so it reuses that ref object rather than installing a second one
-  // (a callback ref would re-attach on every render).
+  // 自定义的思考自动滚动与对数淡出驱动的是同一个节点，因此复用那个 ref
+  // 对象，而不是再装一个（callback ref 会在每次渲染时重新挂载）。
   const thinkBodyRef = fadeRootRef
   const localFadeSpeedRef = useRef(35)
   const fadeSpeedRef = followSpeedCpsRef ?? localFadeSpeedRef
   const userScrolledRef = useRef(false)
-  // Latest "the live stream still owns this scroller" state. Tracked on every
-  // render so the queued frame can re-read it: a stop or a collapse landing
-  // between scheduling and the frame must not move the viewport.
+  // 最新的“实时流仍拥有该滚动容器”状态。每次渲染都跟踪它，以便排队中的帧
+  // 能重新读取：在调度与帧之间发生的停止或折叠绝不能移动视口。
   const followActiveRef = useRef(false)
   followActiveRef.current = running && expanded
   const commitAnchorRef = useRef<HTMLDivElement>(null)
-  // The running鈫抐alse flip is the AUTO-close: it collapses instantly and the
-  // follower's settle spring absorbs the height step. A later manual toggle
-  // keeps the CSS glide.
+  // running→false 的翻转就是自动关闭：它会立即折叠，由 follower 的 settle
+  // 弹簧吸收高度阶跃。之后的手动切换仍保留 CSS 滑动。
   const displayed = useSmoothStreamContent(text, {
-    // A collapsed body has no visible reveal work. Keep its full source in the
-    // mounted subtree, but do not spend animation frames draining hidden text.
+    // 折叠的正文没有可见的揭示工作。把完整源文本保留在已挂载的子树中，
+    // 但不要把动画帧花在排空隐藏文本上。
     enabled: running && expanded && !reduced,
     preset,
-    // Fast long-thinking providers can exceed the aesthetic 600 cps pace.
-    // Bound catch-up without turning each incoming batch into one huge paint.
+    // 快速长思考的 provider 可能超过 600 cps 的美观节奏。为追赶设上限，
+    // 同时避免把每批到达的文本变成一次巨大的 paint。
     maxLiveLagChars: 512,
     shouldHoldBack,
     speedCpsRef: fadeSpeedRef,
@@ -892,8 +863,8 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
   const [translation, setTranslation] = useState<{ key: string; text: string } | null>(null)
   const translationKeyRef = useRef<string>('')
   const inFlightRef = useRef<{ controller: AbortController; key: string } | null>(null)
-  // A kernel feature owns the expanded body: draw it and leave translation to
-  // it, because two translations in one reasoning row would disagree.
+  // 某个 kernel 特性拥有展开的正文：绘制它，翻译也交给它，因为同一推理行
+  // 里两份翻译会互相矛盾。
   const ownsBody = renderBody === undefined
   let enabled = true
   let lang = 'zh-CN'
@@ -905,17 +876,16 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
       mode = localStorage.getItem('dsh-think-translate:mode') || 'lazy'
     }
   } catch {
-    // Storage read errors fall back to defaults.
+    // 存储读取出错时回退到默认值。
   }
   const cacheKey = `${lang}|${text}`
-  // A settled block can change without a running phase; only show its own translation.
+  // 已稳定的块可以在没有 running 阶段的情况下变化；只显示它自己的翻译。
   const visibleTranslation = ownsBody && !running && enabled && translation?.key === cacheKey
     ? translation.text
     : null
 
   useEffect(() => {
-    // A kernel feature owns the body; this plugin keeps no translation state of
-    // its own for the block.
+    // 某个 kernel 特性拥有正文；对该块，本插件不保留自己的任何翻译状态。
     if (!ownsBody) {
       setTranslation(null)
       translationKeyRef.current = ''
@@ -923,8 +893,8 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
       inFlightRef.current = null
       return
     }
-    // 1. Defer translation until the block settles to keep typewriter motion pure
-    // and avoid flooding the backend with partial streaming text snapshots.
+    // 1. 延迟到块稳定后再翻译，以保持打字机动画纯净，并避免用流式文本的
+    // 部分快照淹没后端。
     if (running) {
       setTranslation(null)
       translationKeyRef.current = ''
@@ -947,24 +917,24 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
       return
     }
 
-    // 2. Honor sibling plugin's translation timing modes:
-    // - 'eager': translates all rows
-    // - 'lazy' (default): translates latest/active row eagerly, waits for historical rows to expand
-    // - 'expand': waits for any row to expand
+    // 2. 遵循同级插件的翻译时机模式：
+    // - 'eager'：翻译所有行
+    // - 'lazy'（默认）：立即翻译最新/活跃行，历史行等待展开
+    // - 'expand'：等待任意行展开
     const shouldTranslate = mode === 'eager' || (mode === 'lazy' && eager) || expanded
     if (!shouldTranslate) {
       return
     }
 
-    // Request ownership is independent of disclosure toggling: if already translated
-    // or currently fetching the exact text, do not duplicate or abort in flight.
+    // 请求所有权与折叠开关无关：如果已经翻译过，或正在请求完全相同的文本，
+    // 就不要重复请求，也不要中止进行中的请求。
     if (translationKeyRef.current === cacheKey || inFlightRef.current?.key === cacheKey) return
 
     inFlightRef.current?.controller.abort()
     const controller = new AbortController()
     inFlightRef.current = { controller, key: cacheKey }
 
-    // 3. Only commit the cache key once the request succeeds.
+    // 3. 请求成功后才提交 cache key。
     fetch('/_xlate/translate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -980,7 +950,7 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
         }
       })
       .catch(() => {
-        // Fall back gracefully when the endpoint is inactive or unreachable.
+        // 端点在未启用或不可达时优雅回退。
       })
       .finally(() => {
         if (inFlightRef.current?.controller === controller) {
@@ -1001,34 +971,31 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
     : (visibleTranslation ? firstLine(visibleTranslation) : firstLine(text))
   useLogarithmicFade(fadeRootRef, logarithmicFade && !reduced && expanded, running, fadeSpeedRef)
 
-  // Only the phase and its answer drive disclosure. Depending on the whole
-  // policy would re-assert the answer when `height` alone changed, folding a
-  // block the reader had just opened.
+  // 只有阶段及其答案驱动折叠。若依赖整个策略，则在仅 `height` 变化时也会
+  // 重新断言答案，把读者刚刚打开的块折叠回去。
   const target = foldStateFor(thinkFold, running)
   useLayoutEffect(() => {
-    // The policy, not the stream, owns disclosure at a phase flip: running and
-    // settled each carry their own answer, so a block can open when its stream
-    // starts and survive the flip. A manual toggle in between is never wrestled
-    // back, because this effect only runs when the phase or its answer changes.
+    // 阶段翻转时由策略而非流决定折叠：running 与 settled 各自携带自己的
+    // 答案，因此块可以在流开始时展开，并在翻转后保持。其间的手动切换不会
+    // 被抢回，因为该 effect 只在阶段或其答案变化时运行。
     setExpanded(target === 'expanded')
-    // A policy-driven collapse is the automatic one: 0.1.x snaps it and lets
-    // the follower absorb the height step instead of animating the track too.
+    // 由策略驱动的折叠属于自动折叠：0.1.x 会瞬间完成，让 follower 吸收高度
+    // 阶跃，而不是连轨道也一起做动画。
     setAutoClosed(target === 'collapsed')
     if (running) {
       userScrolledRef.current = false
     }
-    // A commit that changes this block's height must hand the follower its
-    // correction in the SAME task, before the grown-but-uncompensated frame
-    // can reach a paint.
+    // 改变该块高度的 commit 必须在同一个 task 内把修正交给 follower，以免
+    // “已增长但尚未补偿”的帧抵达 paint。
     notifyFollowCommit(commitAnchorRef.current)
   }, [running, target])
-  // A height-only change re-measures the block without touching disclosure.
+  // 仅高度变化时重新测量该块，而不触碰折叠状态。
   useLayoutEffect(() => {
     notifyFollowCommit(commitAnchorRef.current)
   }, [thinkFold.height])
 
-  // The tail glide rides the SHARED document clock instead of a private rAF
-  // chain; see useThinkTailGlide for why that matters.
+  // 尾部滑动搭乘共享的 document 时钟，而不是私有的 rAF 链；原因见
+  // useThinkTailGlide。
   useThinkTailGlide({
     elementRef: thinkBodyRef,
     active: running && expanded,
@@ -1056,9 +1023,9 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
     const onPointerUp = () => {
       isPointerDown = false
     }
-    // The capped box is a window onto the reasoning, so text riding under its
-    // top edge dissolves instead of being sliced by the boundary. Gated on the
-    // scroll position: at rest the first line has to stay fully legible.
+    // 有上限的盒子是观察推理内容的一扇窗，因此滑过其上边缘的文本会逐渐
+    // 消隐，而不是被边界生硬切断。其启用取决于滚动位置：静止时第一行必须
+    // 保持完全清晰可读。
     const syncTopFade = () => {
       if (el.scrollTop > 1) el.dataset.scrolled = ''
       else delete el.dataset.scrolled
@@ -1072,7 +1039,7 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
         userScrolledRef.current = true
       }
     }
-    // The body can mount already scrolled (auto-follow pins it to the bottom).
+    // 正文挂载时可能已经处于滚动状态（自动跟随会把它固定在底部）。
     syncTopFade()
     el.addEventListener('wheel', onWheel, { passive: true })
     el.addEventListener('pointerdown', onPointerDown, { passive: true })
@@ -1094,30 +1061,23 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
     element.scrollLeft = running ? element.scrollWidth - element.clientWidth : 0
   }, [running, summary])
 
-  // The kernel renders its body Seat only inside an open disclosure, so the
-  // contribution is mounted exactly there. While closed the takeover draws its
-  // own smoothed text underneath (the collapsed track is fully clipped), which
-  // keeps the height glide and leaves the feature unmounted — and therefore
-  // untranslated — until the reader opens the block, exactly as the kernel's
-  // own ReasoningRow leaves it.
+  // kernel 只在展开的折叠块内部渲染其 body Seat，因此该贡献也恰好挂载在
+  // 那里。关闭时接管方在下方绘制自己的平滑文本（折叠轨道会被完全裁剪），
+  // 从而保持高度滑动，并让该特性保持未挂载——因而未翻译——直到读者展开
+  // 该块，这与 kernel 自己的 ReasoningRow 行为一致。
   /**
-   * Which body draws the reasoning.
+   * 由哪个正文绘制推理内容。
    *
-   * The Host's own body re-renders the WHOLE reasoning text on every reveal
-   * commit. For a long reasoning block that is tens of thousands of
-   * characters re-shaped by the browser on every frame: measured in the real
-   * app, 8.4ms per commit at 17k characters and 45.8ms at 27k, with the
-   * commit loop alone saturating the main thread and the frame time landing
-   * at 65-120ms (8-15fps).
+   * Host 自己的正文在每次揭示 commit 时都会重新渲染整段推理文本。对于长
+   * 推理块，那是数万个字符每帧都被浏览器重新整形：在真实应用中测得，1.7 万
+   * 字符时每次 commit 8.4ms，2.7 万字符时 45.8ms，仅 commit 循环就占满主
+   * 线程，帧时间落在 65-120ms（8-15fps）。
    *
-   * The plugin's own body keeps a measured, frozen prefix and appends only
-   * the characters that just arrived, so a commit touches the tail alone
-   * (0.29ms measured). It is therefore the body that draws the block WHILE IT
-   * STREAMS.
+   * 插件自己的正文保留已测量、已冻结的前缀，只追加刚到达的字符，因此一次
+   * commit 只触及尾部（实测 0.29ms）。所以块在流式期间使用的正是它。
    *
-   * The Host's body takes the block over once it settles: reading a finished
-   * reasoning is where the Host's own rendering and its translation belong,
-   * and that costs one render instead of one per frame.
+   * 块稳定后由 Host 的正文接管：阅读已完成的推理正是 Host 自身渲染与其
+   * 翻译该发挥作用的地方，而这只付出一次渲染，而不是每帧一次。
    */
   const bodyRendererRef = useRef<'smooth' | 'host' | null>(null)
   const bodyRenderer = bodyRendererRef.current ?? (bodyRendererRef.current = readBodyRenderer())
@@ -1130,13 +1090,11 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
   reportHotPath(liveOwnBody && bodyRenderer === 'smooth' ? 'think.body.own' : 'think.body.host', 0)
 
   /**
-   * Render+commit cost of this block.
+   * 该块的渲染+提交开销。
    *
-   * When the Host owns the reasoning body, the smoothed text is handed to it
-   * whole, on every reveal commit. The time from the start of this render to
-   * the layout effect that follows it covers the whole subtree — the Host's
-   * renderer included — so it is the number that says whether the frame was
-   * lost to React or to the browser.
+   * 当 Host 拥有推理正文时，每次揭示 commit 都会把平滑后的文本整段交给它。
+   * 从本次渲染开始到其后的 layout effect 之间的时间覆盖整个子树——包括
+   * Host 的渲染器——因此这个数字能说明帧是丢在 React 上还是丢在浏览器上。
    */
   const renderStartedAtRef = useRef(0)
   renderStartedAtRef.current = performance.now()
@@ -1144,7 +1102,7 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
     reportHotPath('think.renderCommit', performance.now() - renderStartedAtRef.current)
   })
 
-  // Preserve FollowHost's layout wrapper without mounting a second scroll owner.
+  // 保留 FollowHost 的 layout 包装层，而不挂载第二个滚动所有者。
   return (
     <div className={css.follow} ref={commitAnchorRef}>
       <div className={css.think} data-variant="think" data-state={running ? 'running' : 'ok'}>
@@ -1155,27 +1113,23 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
           titleClassName={css.thinkTitle}
           chevronClassName={css.thinkChevron}
           icon={<IconThink size={14} />}
-          // `message.think` is not in the `conversation` key union this prop is
-          // typed with: no Harness version owns it there. On 0.1.5+ it lives in
-          // the `chat` namespace, and on older builds only this plugin's own
-          // fallback dictionary has it. The layered lookup installed in
-          // index.ts resolves it either way, so the cast widens the key domain
-          // rather than skipping a lookup. No hardcoded label and no
-          // `<html lang>` sniffing: a key that resolves nowhere shows the key,
-          // which the locale routing test catches.
+          // `message.think` 不在该 prop 所用的 `conversation` key 联合类型中：
+          // 没有任何 Harness 版本在那里拥有它。0.1.5+ 上它位于 `chat` 命名
+          // 空间，而在更早的构建中只有本插件自己的回退字典里有它。index.ts
+          // 中安装的分层查找在两种情况下都能解析，因此这里的 cast 是拓宽 key
+          // 域，而不是跳过查找。没有硬编码标签，也不嗅探 `<html lang>`：解析
+          // 不到的 key 会直接显示为 key，这会被 locale 路由测试捕获。
           title={(t as unknown as (key: string) => string)('message.think')}
           open={expanded}
           onToggle={() => {
             setAutoClosed(false)
             setExpanded(value => !value)
           }}
-          // The auto-close at stream end snaps on 0.1.x (no grid-track
-          // animation): the single row's follower absorbs the height step
-          // through the compositor, so animating the track too would
-          // double-animate the collapse. On 0.2.x the collapse lands exactly
-          // at the ownership handoff with nothing left to absorb it, so the
-          // track itself glides and the floor retreats gradually instead of
-          // teleporting. Manual toggles while streaming keep the glide.
+          // 流结束时的自动关闭在 0.1.x 上瞬间完成（没有 grid-track 动画）：
+          // 单行的 follower 通过合成器吸收高度阶跃，因此再给轨道做动画会让
+          // 折叠被双重动画。在 0.2.x 上折叠恰好落在所有权交接处，已没有东西
+          // 能吸收它，因此轨道本身平滑滑动，底边逐渐后退而不是瞬移。流式
+          // 期间的手动切换保持滑动。
           bodyTransition={!autoClosed || !snapAutoCollapse}
           collapsedContent={(
             <>
@@ -1190,20 +1144,18 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
             data-unbounded={thinkFold.height === 'full' || undefined}
           >
             {/*
-             * A collapsed body renders as ONE text node.
+             * 折叠的正文渲染为单个文本节点。
              *
-             * The body is invisible while collapsed, so nothing about it is
-             * seen — but a long conversation keeps one of these per reasoning
-             * block, and a rendered body is dozens of elements each. Measured
-             * in the real app, 213 reasoning bodies left ~14k nodes in the
-             * document, and React reconciled every one of them on every reveal
-             * commit: the frame's React commit alone measured 20ms.
+             * 折叠时正文不可见，因此其中任何东西都看不到——但长对话中每个
+             * 推理块都会保留一个这样的正文，而一个渲染出来的正文是几十个
+             * 元素。在真实应用中测得，213 个推理正文在文档中留下约 1.4 万
+             * 个节点，而 React 在每次揭示 commit 上都要协调它们的每一个：
+             * 仅该帧的 React commit 就测得 20ms。
              *
-             * The FULL source text stays in the collapsed body: selecting it,
-             * copying it and finding it in the page all keep working, and the
-             * collapsed subtree is skipped by the renderer anyway
-             * (`content-visibility: hidden`), so the text costs memory but no
-             * layout.
+             * 完整源文本仍保留在折叠正文中：选中、复制以及在页内查找都继续
+             * 可用，而且折叠的子树本来就会被渲染器跳过
+             * （`content-visibility: hidden`），因此该文本只占内存，不占
+             * layout。
              */
              !expanded ? (
               <>{shown}</>
@@ -1230,15 +1182,12 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
 })
 
 /**
- * Assistant node renderer for the typewriter overlay. Text observed while
- * streaming is revealed by the smoother through the Harness Markdown
- * renderer at a rate that tracks arrival. Reasoning blocks keep the
- * built-in Think disclosure and only receive a smoothed text feed; the
- * outer node owns conversation-port follow through both streaming and the
- * final text drain. Keeping one owner avoids a lifecycle handoff that would
- * reopen and later retire a second runway. The FPS guard holds offscreen
- * reveals when the frame rate is degraded. Settled text renders with the full
- * Markdown pipeline.
+ * 打字机覆盖层的 assistant 节点渲染器。流式期间观察到的文本由平滑器按
+ * 跟踪到达速度的节奏通过 Harness Markdown 渲染器揭示。推理块保留内置
+ * Think 折叠块，只接收平滑后的文本数据流；外层节点在流式期间与最终文本
+ * 排空期间都拥有 conversation-port 跟随。保持单一所有者可避免生命周期
+ * 交接，否则会重新开启并随后退役第二条跑道。帧率下降时 FPS guard 会推迟
+ * 屏幕外的揭示。已稳定的文本使用完整的 Markdown 管线渲染。
  */
 export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNodeView({
   mode: _mode = DEFAULT_STREAM_CONFIG.mode,
@@ -1262,19 +1211,17 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   t,
 }: AssistantProps & {
   /**
-   * dsh 0.2.x row split for one assistant step: the flow mounts the node
-   * twice — once with `groupPart: 'reasoning'` (reasoning blocks only) and
-   * once with `groupPart: 'response'` (everything else). Absent on 0.1.x,
-   * where the step renders as a single row; the pinned type predates the
-   * field, so it is declared here and erased at compile time.
+   * dsh 0.2.x 对单个 assistant step 的行拆分：flow 会把该节点挂载两次——
+   * 一次带 `groupPart: 'reasoning'`（仅推理块），一次带
+   * `groupPart: 'response'`（其余内容）。0.1.x 上不存在该字段，那时该
+   * step 渲染为单行；固定的类型早于该字段，因此在此声明，并在编译时擦除。
    */
   groupPart?: 'reasoning' | 'response' | undefined
   /**
-   * Kernel reasoning-body seat, supplied by the takeover only when the
-   * kernel's own default was replaced at `conversation.chat.reasoning.body`
-   * (see `index.ts`). Absent on older kernels, on the shadow fallback that
-   * declares no children, and whenever the default still owns the slot; the
-   * renderer then keeps full ownership of the reasoning body.
+   * Kernel 推理正文插槽，仅当 `conversation.chat.reasoning.body` 处的
+   * kernel 默认实现被替换时由接管方提供（见 `index.ts`）。在较旧的 kernel
+   * 上、在声明无子节点的 shadow 回退上，以及默认实现仍拥有该插槽时都不
+   * 存在；此时渲染器保留对推理正文的完全所有权。
    */
   renderReasoningBody?: ReasoningBodySeat | undefined
   mode?: StreamMode
@@ -1283,7 +1230,7 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   scrollSpeedPxPerSec?: number
   maxScrollSpeedPxPerSec?: number
   thinkFold?: ThinkFoldPolicy
-  /** Whether the plugin overrides the kernel's Turn-process fold. */
+  /** 插件是否覆盖 kernel 的 Turn-process 折叠。 */
   turnFold?: FoldOverride
   logarithmicFade?: boolean
   controlScroll?: boolean
@@ -1291,68 +1238,58 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
 }) {
   const data = node.data
   const streaming = data.status === 'running'
-  // How often this node view actually renders. A long conversation keeps one
-  // per assistant turn, so if this count tracks the reveal commits rather
-  // than staying at a handful, the memo is not holding — and every one of
-  // them is React work in the frame.
+  // 该节点视图实际渲染的频率。长对话中每个 assistant 轮次保留一个，因此
+  // 如果这个计数随揭示 commit 增长而不是保持在少数几次，就说明 memo 没有
+  // 生效——而每一次都是帧内的 React 工作。
   reportHotPath('node.render', 0)
-  // dsh 0.2.x mounts the assistant step twice with a `groupPart` split: the
-  // `reasoning` row carries the reasoning blocks and the `response` row the
-  // rest. Mirrors the built-in AssistantMarkdown filter so the takeover does
-  // not render every block in both rows (which duplicated each reasoning
-  // paragraph in the transcript on 0.2.x).
+  // dsh 0.2.x 通过 `groupPart` 拆分把 assistant step 挂载两次：`reasoning`
+  // 行承载推理块，`response` 行承载其余内容。这里对齐内置 AssistantMarkdown
+  // 的过滤，使接管方不会在两行里都渲染每个块（否则在 0.2.x 上会让每个推理
+  // 段落都在 transcript 中重复一次）。
   //
-  // MEMOIZED: the filtered array was a new object on every render, so
-  // everything downstream of it — the announcement text, the live region, the
-  // block loop — was rebuilt for every assistant node on every reveal commit.
+  // 经过 MEMO 化：过滤后的数组之前每次渲染都是新对象，导致它下游的一切——
+  // 播报文本、live region、块循环——都会在每个 assistant 节点上、每次揭示
+  // commit 时重建。
   const blocks = useMemo(
     () => data.blocks.filter(block => belongsToFlowPart(block, groupPart)),
     [data.blocks, groupPart],
   )
-  // dsh 0.2.x mounts this view twice on the same conversation scrollport —
-  // the reasoning row above and the response row below. Handing the port to
-  // whichever row carries the streaming tail still left the think phase
-  // jumpy: while reasoning streamed, the reasoning-row host owned the port
-  // from a mid-transcript anchor (the empty response row and the turn status
-  // render below it), and the viewport hopped upward as the glide steered
-  // toward positions its bottom-row tuning does not describe. The response
-  // row is the geometric bottom row for the whole turn, so owning it from
-  // the first streamed block reproduces the 0.1.x single-row configuration
-  // the glide was tuned for: think growth happens above the anchor, the
-  // text reveal grows inside it, and ownership never flips mid-turn. The
-  // reasoning row never touches the port — its think box paces its own
-  // reveal and auto-scrolls internally. 0.1.x mounts a single row
-  // (groupPart undefined) and keeps the previous behavior.
+  // dsh 0.2.x 会在同一个 conversation scrollport 上挂载该视图两次——上方
+  // 的 reasoning 行与下方的 response 行。把 port 交给承载流式尾部的任意一行
+  // 仍会让 think 阶段跳动：推理流式期间，reasoning 行的 host 从 transcript
+  // 中部的锚点（其下方渲染了空的 response 行和 turn status）拥有 port，而随着
+  // 滑动驶向其 bottom-row 调参并未描述的位置，视口会向上跳。response 行是
+  // 整个轮次的几何底行，因此从第一个流式块起就拥有它，可复现滑动原本针对的
+  // 0.1.x 单行配置：think 的增长发生在锚点上方，文本揭示在锚点内部增长，
+  // 所有权在轮次中途永不翻转。reasoning 行从不触碰 port——它的 think 盒自行
+  // 控制揭示节奏，并在内部自动滚动。0.1.x 挂载单行（groupPart 为
+  // undefined），保持原有行为。
   const rowOwnsPort = groupPart !== 'reasoning'
   const reduced = useMotionReduced(motionPreference)
-  // The Host's completion-fold decision for THIS node's inline reasoning:
-  // only the answer step folds, only in compact-transcript mode, and only
-  // once the turn has closed (foldable implies it). Mirrors the built-in
-  // assistant renderer so the takeover keeps the official behavior.
-  // The kernel opens a live Turn's process unconditionally and ignores
-  // `setOpen` until the Turn closes, so applying the override while streaming
-  // would burn the once-per-Turn chance without saving anything. Wait for the
-  // Turn itself to close: an intermediate step settling is not a closed Turn.
+  // Host 针对该节点内联推理的完成折叠决策：只有 answer step 会折叠，只在
+  // 紧凑 transcript 模式下折叠，且只在轮次关闭后折叠（foldable 即意味着
+  // 如此）。这里对齐内置 assistant 渲染器，使接管方保持官方行为。
+  // kernel 会无条件展开运行中 Turn 的 process，并在 Turn 关闭前忽略
+  // `setOpen`，因此在流式期间应用覆盖只会消耗每个 Turn 仅一次的机会而什么都
+  // 省不下。等待 Turn 自身关闭：中间的 step 稳定并不等于 Turn 已关闭。
   const turnClosed = (node.location.kind === 'turn' || node.location.kind === 'step')
     && node.location.turn.status === 'closed'
-  // One override per Turn and per mounted answer row: the answer is saved the
-  // first time this closed Turn is foldable, and a later manual fold is never
-  // taken back while the row stays mounted.
+  // 每个 Turn、每个已挂载的 answer 行只覆盖一次：在该已关闭 Turn 首次可
+  // 折叠时保存答案，此后只要该行保持挂载，之后的手动折叠就绝不会被收回。
   const syncedTurnRef = useRef<number | null>(null)
   useLayoutEffect(() => {
     if (turnFold === 'follow' || !turnClosed) return
-    // A split kernel renders one answer step as a reasoning row and a response
-    // row with the same `data.step`; only the response row answers for it, or
-    // the second one would re-apply over a manual fold.
+    // 拆分式 kernel 会把同一个 answer step 渲染成 reasoning 行和 response
+    // 行，二者 `data.step` 相同；只由 response 行代表它应答，否则第二个会
+    // 在手动折叠之上重新应用。
     if (groupPart === 'reasoning') return
     if (turnProcess === undefined || !turnProcess.foldable) return
-    // A sibling row of the same Turn (an earlier step added by a historical
-    // page) must not answer either.
+    // 同一个 Turn 的兄弟行（历史页面添加的更早 step）同样不应应答。
     if (data.step !== (turnProcess.spec.answerStep ?? 0)) return
     if (syncedTurnRef.current === data.turn) return
     syncedTurnRef.current = data.turn
-    // Always save, even when `open` already matches: an unstored open is the
-    // kernel's temporary default, which the next input may fold back.
+    // 即使 `open` 已经一致也要保存：未存储的展开只是 kernel 的临时默认值，
+    // 下一次输入可能会把它折回去。
     turnProcess.setOpen(turnFold === 'expanded')
   }, [turnFold, turnClosed, groupPart, turnProcess, data.turn, data.step])
   const reasoningHidden = turnProcess !== undefined
@@ -1383,11 +1320,10 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   const rootPredictiveRef = useRef(false)
   const previousReasoningTailRef = useRef(-1)
   if (reasoningTailIndex !== previousReasoningTailRef.current) {
-    // Think growth is already paced by its own text reveal. Opening additional
-    // speculative runway here exposes that runway as an empty gap above the
-    // fixed turn status, especially when reasoning arrives in fast bursts.
-    // The follower still smooths real height growth within the measured gap
-    // and catches up any unsafe remainder in the same frame.
+    // think 的增长已由其自身的文本揭示控制节奏。在这里再开额外的投机跑道，
+    // 只会让那条跑道以固定 turn status 上方的空白间隙形式暴露出来，尤其在
+    // 推理快速成批到达时。follower 仍会在已测量的间隙内平滑真实的高度增长，
+    // 并在同一帧内追上任何不安全的剩余量。
     rootPredictiveRef.current = false
     if (!reasoningOwnsSpeed) rootSpeedRef.current = 35
     previousReasoningTailRef.current = reasoningTailIndex
@@ -1424,10 +1360,9 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     || data.status === 'interrupted'
     || blocks.some(block => block.kind !== 'tool-call')
   if (!hasVisible) return null
-  // The live region announces the reply as it arrives, so it needs the whole
-  // text of this node. Building it is O(the reply's length) — and it was
-  // built for EVERY assistant node on EVERY reveal commit, which in a long
-  // conversation meant rebuilding the whole transcript's text each frame.
+  // live region 会在回复到达时进行播报，因此需要该节点的全部文本。构建它
+  // 的复杂度是 O(回复长度)——而它之前在每个 assistant 节点上、每次揭示
+  // commit 时都会构建，在长对话中意味着每帧重建整个 transcript 的文本。
   const announcementText = useMemo(
     () => blocks
       .filter(block => block.kind === 'text')
@@ -1435,13 +1370,11 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
       .join('\n'),
     [blocks],
   )
-  // 0.2.x reasoning rows see a blocks array filtered to reasoning only, so
-  // `index === last` stays true while a later tool-call or text block runs in
-  // the same step — the disclosure then waits for the whole step to settle
-  // before snapping shut, and that late full-height collapse jumps the page.
-  // Tail-ness must be judged against the ORIGINAL step blocks: any later
-  // block of any kind closes the think box promptly, exactly as the 0.1.x
-  // single-row layout did by construction.
+  // 0.2.x 的 reasoning 行看到的 blocks 数组已过滤为仅含推理，因此当同一
+  // step 中稍后有 tool-call 或 text 块运行时 `index === last` 仍为真——折叠块
+  // 于是要等整个 step 稳定后才瞬间关闭，而那次迟来的全高折叠会让页面跳动。
+  // 尾部性必须依据原始的 step blocks 判断：任何类型的后续块都会及时关闭
+  // think 盒，正如 0.1.x 单行 layout 在构造上所做的那样。
   const stepTailIsReasoning = data.blocks[data.blocks.length - 1]?.kind === 'reasoning'
 
   const rendered: ReactNode[] = []
@@ -1532,9 +1465,9 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     <div ref={guardRef} className={css.root} data-streaming={streaming || undefined}>
       <StreamAnnouncement text={announcementText} active={streaming && !reduced} />
       <FollowHost
-        // The status can close before its final text arm drains. Retain this
-        // same owner across that boundary; the candidate bridges the one
-        // layout commit before the child reports its live reveal state.
+        // 状态可能在最终文本分支排空之前就关闭。跨过该边界保留同一个所有
+        // 者；candidate 会桥接子组件报告其实时揭示状态之前的那一次
+        // layout commit。
         active={!reduced && (streaming || completionCandidate || textRevealActive)}
         speedCpsRef={rootSpeedRef}
         revealedCharsRef={rootRevealedCharsRef}

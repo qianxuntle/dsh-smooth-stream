@@ -1,10 +1,8 @@
 /**
- * User-owned settings for the smooth-stream plugin, exposed to the Host
- * settings service and edited from the Web Settings "plugin configuration"
- * page. This is the runtime-editable complement to {@link StreamConfig}: that
- * contract is composed at load and bridged once through the boot global, while
- * these preferences live in the durable user-settings document and take effect
- * live.
+ * smooth-stream 插件的用户自有设置，暴露给 Host 设置服务，并可在 Web 设置的
+ * "plugin configuration" 页面中编辑。它是 {@link StreamConfig} 在运行时
+ * 仍可编辑的补充：后者在加载时组合，只通过 boot 全局桥接一次，
+ * 而这些偏好保存在持久化的用户设置文档中，并实时生效。
  */
 
 import {
@@ -15,32 +13,32 @@ import {
   type FoldState,
 } from './fold-policy.ts'
 
-/** Settings namespace registered by the Host and served through the plugin RPC. */
+/** 由 Host 注册、通过插件 RPC 提供的设置命名空间。 */
 export const STREAM_SETTINGS_NS = 'smooth-stream'
 
-/** Runtime knobs exposed only while the diagnostics switch is enabled. */
+/** 仅在诊断开关启用时暴露的运行时调节项。 */
 export interface StreamDebugTuning {
-  /** Multiplier applied to the reveal cadence (1 = preset default). */
+  /** 应用于揭示节奏的乘数（1 = 预设默认值）。 */
   revealScale: number
-  /** Multiplier for backlog pressure in the adaptive reveal queue. */
+  /** 自适应揭示队列中积压压力的乘数。 */
   queuePressure: number
-  /** Upper bound for reveal cadence, in characters per second. */
+  /** 揭示节奏的上限，单位为字符/秒。 */
   maxRevealCps: number
-  /** Spring stiffness used by the conversation follower. */
+  /** 会话跟随器使用的弹簧刚度。 */
   springStiffness: number
-  /** Spring damping used by the conversation follower. */
+  /** 会话跟随器使用的弹簧阻尼。 */
   springDamping: number
-  /** Spring mass used by the conversation follower. */
+  /** 会话跟随器使用的弹簧质量。 */
   springMass: number
-  /** Predictive runway before the fixed conversation chrome, in pixels. */
+  /** 固定会话界面（chrome）之前预测预留的距离，单位为像素。 */
   runwayPx: number
-  /** Response time for opening/closing the predictive runway, in ms. */
+  /** 打开/关闭预测预留区的响应时间，单位为 ms。 */
   reserveResponseMs: number
-  /** Lowest reveal multiplier when visual lag fills the safe paint room. */
+  /** 当视觉滞后占满安全的 paint 余量时的最低揭示乘数。 */
   backpressureMinScale: number
 }
 
-/** Defaults preserve the production engine exactly. */
+/** 默认值与生产引擎完全一致。 */
 export const DEFAULT_STREAM_DEBUG_TUNING: StreamDebugTuning = {
   revealScale: 1,
   queuePressure: 0.85,
@@ -54,90 +52,88 @@ export const DEFAULT_STREAM_DEBUG_TUNING: StreamDebugTuning = {
 }
 
 /**
- * How the typewriter reveal responds to the OS reduced-motion preference.
- * Credit: three-state design proposed by @Zn-Dk in #21/#22.
+ * 打字机式揭示如何响应操作系统的 reduced-motion 偏好。
+ * 致谢：三态设计由 @Zn-Dk 在 #21/#22 中提出。
  */
 export type StreamMotionPreference =
-  /** Follow the OS preference: reduced-motion users get raw text (accessibility first). */
+  /** 跟随操作系统偏好：偏好 reduced-motion 的用户直接获得原始文本（无障碍优先）。 */
   | 'auto'
-  /** Always run the smoothing engine, ignoring the OS preference. */
+  /** 始终运行平滑引擎，忽略操作系统偏好。 */
   | 'force-smooth'
-  /** Always render raw text, ignoring the OS preference. */
+  /** 始终渲染原始文本，忽略操作系统偏好。 */
   | 'force-reduced'
 
 /**
- * Smoothing cadence and damping profile.
+ * 平滑节奏与阻尼配置档。
  */
 export type StreamSmoothingPreset = 'realtime' | 'balanced' | 'silky'
 
 /**
- * Preferences a user may set. Deliberately separate from {@link StreamConfig}
- * because the two change at different times: composition-time values go
- * through the boot global, a live UI edit goes through the protected plugin RPC.
+ * 用户可设置的偏好。刻意与 {@link StreamConfig} 分离，
+ * 因为两者变化的时机不同：组合期的值经 boot 全局传递，
+ * 实时 UI 编辑则经受保护的插件 RPC 传递。
  */
 export interface StreamSettings {
   /**
-   * Whether this plugin replaces and wraps Harness conversation renderers.
-   * Off returns all rendering ownership to the built-in UI.
+   * 此插件是否接管并包装 Harness 的会话渲染器。
+   * 关闭后，所有渲染职责交还给内置 UI。
    */
   enabled: boolean
   /**
-   * Whether this plugin also takes over conversation bottom-follow. Off leaves
-   * scroll ownership to the Harness; text reveal still runs.
+   * 此插件是否同时接管会话的底部跟随。关闭后，滚动职责留给
+   * Harness；文本揭示仍会运行。
    */
   controlScroll: boolean
   /**
-   * Smoothing preset for the reveal cadence and follow physics.
+   * 用于揭示节奏与跟随物理的平滑预设。
    */
   preset: StreamSmoothingPreset
   /**
-   * How the reveal honors the OS reduced-motion preference. `auto` preserves
-   * the accessibility-first default; `force-smooth` keeps the engine on
-   * machines where a system-wide reduce-motion switch (performance tooling,
-   * RDP sessions, forced browser flags) would otherwise bypass it silently.
+   * 揭示如何遵循操作系统的 reduced-motion 偏好。`auto` 保留无障碍优先的
+   * 默认行为；`force-smooth` 让引擎保持运行——在某些机器上，系统级的
+   * reduce-motion 开关（性能工具、RDP 会话、强制浏览器标志）本会静默绕过它。
    */
   motionPreference: StreamMotionPreference
   /**
-   * Retired in favor of {@link thinkRunning}. Kept as an accepted field so a
-   * legacy `settings.yaml` section imports as a whole: the migration validates
-   * every key in the section, and an unknown one rejects all of them. Nothing
-   * reads this value.
-   * @deprecated Use {@link thinkRunning}.
+   * 已废弃，改用 {@link thinkRunning}。保留为可接受字段，以便旧版
+   * `settings.yaml` 配置段整体导入：迁移会校验该配置段中的每个键，
+   * 出现未知键就会拒绝全部键。没有任何代码读取此值。
+   * @deprecated 改用 {@link thinkRunning}。
    */
   thinkAutoExpand: boolean
   /**
-   * How a reasoning ("Think") block folds while it is the streaming tail.
-   * `expanded` opens it as its stream starts; `collapsed` leaves it shut, and a
-   * manual open stays until the next phase flip.
+   * 推理（"Think"）块在作为流式尾部时如何折叠。
+   * `expanded` 会在其流开始时展开；`collapsed` 保持关闭，
+   * 手动展开则会保持到下一次阶段切换。
    */
   thinkRunning: FoldState
   /**
-   * How the block folds once it stops streaming. `expanded` keeps what was just
-   * written readable; `collapsed` returns it to its one-line summary.
+   * 块停止流式输出后如何折叠。`expanded` 让刚写入的内容保持可读；
+   * `collapsed` 将其恢复为单行摘要。
    */
   thinkSettled: FoldState
   /**
-   * Expanded-body height. `limited` keeps the block inside its own 300px box;
-   * `full` lets it grow in place and hands scrolling to the conversation.
+   * 展开内容区的高度。`limited` 让块保持在自己的 300px 容器内；
+   * `full` 让其在原位增长，并把滚动交给会话。
    */
   thinkHeight: FoldHeight
   /**
-   * Whether a completed Turn keeps its process expanded. `follow` leaves the
-   * kernel's work-details policy in charge; the other two override it once per
-   * Turn, after which a manual fold wins again.
+   * 已完成的 Turn 是否保持其过程展开。`follow` 交由内核的
+   * work-details 策略决定；另外两个值会在每个 Turn 覆盖一次该策略，
+   * 之后手动折叠重新生效。
    */
   turnFold: FoldOverride
-  /** Logarithmic text fade for the answer and expanded thinking body. */
+  /** 答案与展开的思考正文使用的对数式文本渐隐。 */
   logarithmicFade: boolean
-  /** Collect performance data in the background independently of the visible panel. */
+  /** 独立于可见面板在后台采集性能数据。 */
   diagnosticsEnabled?: boolean
-  /** Whether the live renderer diagnostics panel is enabled. */
+  /** 是否启用实时渲染器诊断面板。 */
   debugEnabled: boolean
-  /** Values edited by the diagnostics panel. */
+  /** 由诊断面板编辑的取值。 */
   debugTuning: StreamDebugTuning
 }
 
-/** Defaults shared by the Host schema and the client-side fallback. */
+/** 由 Host schema 与客户端兜底逻辑共享的默认值。 */
 export const DEFAULT_STREAM_SETTINGS: StreamSettings = {
   enabled: true,
   controlScroll: true,

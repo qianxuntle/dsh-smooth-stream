@@ -1,17 +1,15 @@
-// AnimatedDisclosure: the harness DisclosureRow chrome (24px row, hover
-// chevron preview, whole-row click/Enter/Space toggle) with one deliberate
-// difference - the expanded body stays mounted while collapsed and animates
-// between 0fr and 1fr grid tracks, so expand/collapse glides instead of
-// snapping. The harness primitive unmounts closed children (`{open &&
-// children}`) and a plugin cannot change that in place, so this fork mirrors
-// its DOM shape and `data-disclosure-row` contract: host styling keyed on the
-// row attribute and the Think chrome keep working unchanged.
+// AnimatedDisclosure：harness DisclosureRow 的界面外壳（24px 行高、悬停时
+// 预览 chevron、点击整行/Enter/Space 切换），只在一处有意不同 —— 展开后的
+// 主体在折叠时保持挂载，并在 0fr 与 1fr 网格轨道之间做动画，所以展开/折叠
+// 是滑行而不是瞬间跳变。harness 原语会在关闭时卸载子元素（`{open &&
+// children}`），插件无法就地改变这一点，因此这个分支镜像了它的 DOM 结构和
+// `data-disclosure-row` 约定：基于行属性的 host 样式和 Think 外壳照常工作。
 
 import { type KeyboardEvent, type ReactNode } from 'react'
 import { IconChevronDown } from './harnessIcons.ts'
 import css from './TypewriterAssistantNodeView.module.css'
 
-/** Class-name join for optional overlay classes over the chrome defaults. */
+/** 把可选的覆盖类名拼接在外壳默认类名之后。 */
 function cx(...parts: Array<string | undefined>): string {
   return parts.filter(part => part !== undefined && part !== '').join(' ')
 }
@@ -28,19 +26,18 @@ export interface AnimatedDisclosureProps {
   titleClassName?: string | undefined
   chevronClassName?: string | undefined
   /**
-   * When false the body snaps between states with no grid-track transition.
-   * The auto-close at stream end uses this: the conversation follower's
-   * settle spring absorbs the height step through the compositor instead,
-   * which glides identically without twelve frames of layout animation.
+   * 为 false 时，主体在状态之间瞬间切换，没有网格轨道过渡。流结束时的自动
+   * 关闭就采用它：会话跟随器的 settle 弹簧改为通过合成器吸收高度阶跃，
+   * 滑行效果相同，却省掉十二帧的 layout 动画。
    */
   bodyTransition?: boolean
 }
 
 /**
- * Render one disclosure header whose expanded body is height-animated.
- * @param props - Visual content, controlled open state, and the toggle
- * callback fired by row click and Enter/Space.
- * @returns the animated disclosure row.
+ * 渲染一个披露头部，其展开的主体带高度动画。
+ * @param props - 视觉内容、受控的展开状态，以及由点击整行和 Enter/Space
+ * 触发的切换回调。
+ * @returns 带动画的披露行。
  */
 export function AnimatedDisclosure({
   icon,

@@ -8,19 +8,16 @@ const VISIBLE_PATTERN = /:not\(\[hidden\]\):not\(\.([\w-]+):is\(:empty,\s*:has\(
 const VISIBLE_SELECTOR = `[${FLOW_VISIBLE_ATTRIBUTE}]`.repeat(4)
 
 /**
- * Let the browser skip the rows that are scrolled out of view.
+ * 让浏览器跳过已滚出视口的行。
  *
- * A long conversation keeps every row in the document, and the answer grows
- * on every reveal commit — so each frame re-lays-out the whole transcript.
- * Measured in the real app, the frame was ~17ms of work with the plugin's
- * own clock doing 0.01ms of it: the cost was the browser walking ~19k
- * nodes, almost all of them far above the viewport.
+ * 长会话会把每一行都留在文档中，而回答在每次揭示提交时都会增长 —— 于是每一帧
+ * 都要重排整份转录。在真实应用中实测，这一帧约有 17ms 的工作量，其中插件自身
+ * 的时钟只占 0.01ms：开销来自浏览器遍历约 19k 个节点，而它们几乎全都远在视口
+ * 之上。
  *
- * `content-visibility: auto` skips the layout, paint and style of the
- * off-screen rows and keeps their size, so the scrollbar and the scroll
- * position stay exactly as they were. `auto <size>` lets the browser
- * remember a row's real height once it has been rendered, so nothing
- * shifts as the conversation grows.
+ * `content-visibility: auto` 会跳过屏幕外行的 layout、paint 和样式计算，同时
+ * 保留其尺寸，因此滚动条与滚动位置保持原样。`auto <size>` 让浏览器在行渲染过
+ * 一次后记住它的真实高度，于是会话增长时不会有任何跳动。
  */
 const FLOW_ROW_SHEET_ID = 'dsh-smooth-stream/flow-rows'
 const FLOW_ROW_STYLE = `

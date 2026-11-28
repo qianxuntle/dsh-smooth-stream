@@ -1,39 +1,37 @@
 /**
- * Pinning for the reasoning body's own tail scroll.
+ * 思考正文自身的贴底滚动。
  *
- * The capped reasoning box scrolls inside itself, so growth arrives a line at a
- * time and the container has to stay at the bottom. The box is only a few lines
- * tall and any visible lag reads as the newest text running under the fold, so
- * unlike the conversation follower there is nothing to animate here: every
- * commit lands the scroll position on the new maximum in the same frame.
+ * 限高的思考框内部可以滚动，内容每来一行它就会变高，滚动容器必须始终停在
+ * 最新一行上。这个框只有几行高，任何可见的滞后都会让最新文字跑到折叠线
+ * 以下；因此和会话跟随不同，这里没有可动画的距离：每次提交都在当帧把滚动
+ * 位置落到新的最大值。
  *
- * The decision is a pure function so the timing has a test that needs no
- * rendered component.
+ * 决策写成纯函数，方便在没有渲染组件的情况下测试时序。
  */
 
-/** A sub-pixel remainder is the settled tail, not pending growth. */
+/** 小于一个像素的余量视为已经贴底，不再写入。 */
 export const THINK_TAIL_SETTLE_PX = 0.5
 
-/** What one frame of the reasoning-tail pin should do. */
+/** 思考正文贴底一帧的决策结果。 */
 export interface ThinkTailFrame {
-  /** Scroll position to write, or `null` when the tail is already pinned. */
+  /** 需要写入的滚动位置；已经贴底时为 `null`。 */
   readonly write: number | null
-  /** Timestamp to hand back next frame; `0` when the frame wrote. */
+  /** 回传给下一帧的时间戳；本帧发生写入时为 `0`。 */
   readonly lastMs: number
-  /** Kept for the caller's state shape; pinning never carries velocity. */
+  /** 保留调用方的状态形状；贴底不再携带速度。 */
   readonly velocity: number
-  /** The container's scrollHeight this frame. */
+  /** 本帧容器的 scrollHeight。 */
   readonly scrollHeight: number
-  /** Whether the caller must schedule another frame. */
+  /** 调用方是否需要在下一帧再次调度。 */
   readonly again: boolean
 }
 
 /**
- * Decide whether the reasoning body needs to be pinned this frame.
- * @param _previous - carried state; pinning is stateless and ignores it.
- * @param view - the container's geometry for this frame.
- * @param now - the frame timestamp.
- * @returns the scroll write, state to carry forward, and whether to re-arm.
+ * 判断本帧是否需要把思考正文贴到底部。
+ * @param _previous - 上一帧携带的状态；贴底是无状态的，忽略此参数。
+ * @param view - 本帧容器的几何信息。
+ * @param now - 本帧时间戳。
+ * @returns 滚动写入值、回传给下一帧的状态、以及是否继续调度。
  */
 export function thinkTailFrame(
   _previous: { readonly lastMs: number, readonly velocity: number, readonly scrollHeight: number },
@@ -49,7 +47,7 @@ export function thinkTailFrame(
   if (max - view.scrollTop <= THINK_TAIL_SETTLE_PX) {
     return { write: null, lastMs: now, velocity: 0, scrollHeight: view.scrollHeight, again: false }
   }
-  // Write the full scrollHeight; the browser clamps it to the real maximum, so
-  // the last line lands flush with the bottom of the box in the same commit.
+  // 直接写 scrollHeight，浏览器会把它夹到真实的最大值：最后一行在当帧
+  // 就与思考框底部齐平，不保留任何落后一行的余量。
   return { write: view.scrollHeight, lastMs: 0, velocity: 0, scrollHeight: view.scrollHeight, again: false }
 }

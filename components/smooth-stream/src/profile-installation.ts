@@ -1,28 +1,28 @@
-/** Host-only profile source inspection and fixed npm update runner. */
+/** 仅 Host 使用的 profile 来源检查与固定 npm 更新执行器。 */
 
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** A profile installation that can be updated through a fixed pnpm invocation. */
+/** 可通过固定的 pnpm 调用进行更新的 profile 安装。 */
 export interface NpmProfileInstallation {
   kind: 'npm'
   profileDir: string
   profileName: string
 }
 
-/** A local source is deliberately not eligible for one-click npm updates. */
+/** 本地来源有意不纳入一键 npm 更新。 */
 export interface DevelopmentProfileInstallation {
   kind: 'development'
 }
 
-/** The active context is not a recognized profile dependency. */
+/** 当前活动上下文不是可识别的 profile 依赖。 */
 export interface UnmanagedProfileInstallation {
   kind: 'unmanaged'
 }
 
-/** Installation source visible to the plugin's Host RPC. */
+/** 插件 Host RPC 可见的安装来源。 */
 export type ProfileInstallation = NpmProfileInstallation | DevelopmentProfileInstallation | UnmanagedProfileInstallation
 
 interface ProfileManifest {
@@ -62,9 +62,9 @@ function isLocalSpecifier(specifier: string): boolean {
 }
 
 function isRegistrySpecifier(specifier: string): boolean {
-  // A registry range/tag contains neither a scheme nor a path. Treat every
-  // package-manager extension (catalog:, patch:, portal:, workspace:, etc.)
-  // as unconfirmed rather than guessing that an update may replace it.
+  // registry 的版本范围/tag 既不含 scheme 也不含路径。所有包管理器扩展
+  // （catalog:、patch:、portal:、workspace: 等）都按未确认处理，
+  // 而不是猜测一次更新就能替换它。
   return specifier.length > 0 && !specifier.includes(':') && !/[\\/]/.test(specifier)
 }
 
@@ -77,8 +77,8 @@ function isNpmSpecifier(specifier: string, packageName: string): boolean {
 }
 
 /**
- * Read only the profile manifest anchored by the current Cordis config tree.
- * A malformed or unrelated tree never receives an update affordance.
+ * 只读取由当前 Cordis 配置树锚定的 profile manifest。
+ * 格式错误或无关的配置树永远不会获得更新入口。
  */
 export function inspectProfileInstallation(
   baseUrl: string | undefined,
@@ -102,7 +102,7 @@ export function inspectProfileInstallation(
   return { kind: 'npm', profileDir, profileName: basename(profileDir) }
 }
 
-/** Run the same fixed package update operation that a profile user would invoke. */
+/** 执行与 profile 用户手动调用相同的固定包更新操作。 */
 export function updateNpmProfilePackage(profileDir: string, packageName: string): Promise<void> {
   const command = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
   return new Promise((resolve, reject) => {

@@ -1,19 +1,15 @@
 /**
- * The reasoning body's own tail scroll, driven on the SHARED document clock.
+ * 思考正文自身的贴底滚动，跑在共享的文档时钟上。
  *
- * The capped reasoning box scrolls inside itself, so every reveal commit can
- * make it taller and the container has to stay pinned to the newest line. The
- * decision lives in `thinkTailGlide.ts`; this module only wires it to the DOM.
+ * 限高的思考框内部可以滚动，每次揭示提交都可能让它变高，滚动容器必须
+ * 始终停在最新一行。具体决策在 `thinkTailGlide.ts`，这里只负责把它接到 DOM。
  *
- * Why the shared clock and not a private rAF chain: a private chain always
- * runs AFTER the conversation follow engine, which writes the port's
- * transforms, margins and scrollTop at the end of its own frame. The pin's
- * geometry reads therefore landed on a DOM that had just been dirtied, and
- * the browser had to run layout a second time in the same frame. On the
- * shared clock the measurement happens in the coordinator's READ phase —
- * before any task writes — and the scroll write happens in its WRITE phase,
- * after them. One layout per frame instead of two, and one rAF chain for the
- * whole document instead of one per reasoning body.
+ * 为什么用共享时钟而不是私有 rAF 链：私有链总是排在会话跟随引擎之后执行，
+ * 而跟随引擎会在自己一帧的末尾写入 port 的 transform、margin 和 scrollTop。
+ * 贴底的几何读取因此落在刚被写脏的 DOM 上，浏览器不得不在同一帧里再做一次
+ * 布局。放到共享时钟后，测量发生在协调器的 READ 阶段（任何任务写入之前），
+ * 滚动写入发生在它的 WRITE 阶段（所有写入之后）：每帧一次布局而不是两次，
+ * 整个文档也只有一条 rAF 链，而不是每个思考正文各一条。
  */
 
 import { useEffect, useRef, type RefObject } from 'react'
@@ -21,15 +17,15 @@ import { FrameCoordinator } from './FrameCoordinator.ts'
 import { thinkTailFrame } from './thinkTailGlide.ts'
 
 export interface ThinkTailGlideOptions {
-  /** The capped scroll box that holds the reasoning body. */
+  /** 承载思考正文的限高滚动框。 */
   readonly elementRef: RefObject<HTMLElement | null>
-  /** Whether the body is live: only a running body owns its reading position. */
+  /** 正文是否仍在流式输出：只有运行中的正文才拥有自己的阅读位置。 */
   readonly active: boolean
-  /** Whether the reader asked for reduced motion. */
+  /** 读者是否要求减少动效。 */
   readonly reduced: boolean
-  /** Whether the live stream still owns this scroller. */
+  /** 实时流是否仍拥有这个滚动容器。 */
   readonly followActiveRef: { readonly current: boolean }
-  /** Whether the reader took the scroll position away. */
+  /** 读者是否已经接管了滚动位置。 */
   readonly userScrolledRef: { readonly current: boolean }
 }
 
@@ -40,7 +36,7 @@ interface TailGeometry {
 }
 
 /**
- * Keep the reasoning body pinned to its tail while it streams.
+ * 流式输出期间让思考正文始终贴住尾部。
  */
 export function useThinkTailGlide(options: ThinkTailGlideOptions): void {
   const { elementRef, active, reduced, followActiveRef, userScrolledRef } = options
@@ -54,8 +50,8 @@ export function useThinkTailGlide(options: ThinkTailGlideOptions): void {
     const coordinator = FrameCoordinator.forDocument()
     const taskId = coordinator.registerTask({
       onRead: () => {
-        // Measure only. The read phase runs before every task writes, so this
-        // is the one geometry read in the frame that does not follow a write.
+        // 只做测量。READ 阶段排在所有任务写入之前，因此这是本帧唯一一次
+        // 不跟在写入之后的几何读取。
         geometryRef.current = {
           scrollTop: el.scrollTop,
           scrollHeight: el.scrollHeight,
@@ -63,13 +59,11 @@ export function useThinkTailGlide(options: ThinkTailGlideOptions): void {
         }
       },
       onSimulate: (now) => {
-        // Re-checked at frame time: the stream may have stopped, the block may
-        // have collapsed, or the user may have scrolled since scheduling. A
-        // queued frame never steals the position back.
+        // 到帧执行时再检查一次：流可能已经停止、思考块可能已经折叠，或者
+        // 读者在调度之后滚走了。排队中的帧不能把位置抢回来。
         if (!followActiveRef.current || userScrolledRef.current) return false
-        // Keep the read phase running for as long as the stream owns this
-        // scroller. The body grows on every reveal commit, and the pin can
-        // only know whether it still has a tail to follow by MEASURING it.
+        // 只要流还拥有这个滚动容器，就持续申请 READ 阶段。正文每次揭示提交
+        // 都会增长，贴底只有通过测量才能知道是否还有尾部要跟。
         coordinator.requestRead()
         const geometry = geometryRef.current
         if (geometry === null) return true

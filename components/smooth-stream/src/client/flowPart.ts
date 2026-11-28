@@ -1,36 +1,34 @@
 /**
- * Flow-part routing for the assistant node view.
+ * 助手节点视图的 flow-part 路由。
  *
- * Kernels from 0.1.7 place one assistant step at up to two rendering positions
- * in the same Turn: the `reasoning` member of the Turn's process disclosure and
- * the `response` node that carries the answer. Each position receives its own
- * instance of the shadowed assistant renderer plus a `groupPart` on the seat
- * props, and the built-in renderer keeps them disjoint:
+ * 0.1.7 起的内核会把同一个 assistant step 放到同一个 Turn 中最多两个渲染位置：
+ * Turn 过程披露（process disclosure）中的 `reasoning` 成员，以及
+ * 承载回答的 `response` 节点。每个位置都会拿到各自的 shadowed assistant 渲染器
+ * 实例，以及 seat props 上的 `groupPart`，内置渲染器使两者彼此不重叠：
  *
  * ```ts
  * if (groupPart === 'reasoning' && block.kind !== 'reasoning') continue
  * if (groupPart === 'response' && block.kind === 'reasoning') continue
  * ```
  *
- * A takeover that ignores the field paints the reply twice — once inside the
- * process fold (which the Host forces open while the turn is running) and once
- * as the answer. Older kernels render each step once and send no `groupPart`,
- * which means "every block belongs here".
+ * 忽略该字段的接管会把回复绘制两遍——一次在过程折叠区内（Turn 运行期间
+ * Host 会强制展开），一次作为回答。旧内核每个 step 只渲染一次，也不发送
+ * `groupPart`，其含义是“所有块都属于这里”。
  */
 
-/** Rendering position the Host hands one assistant step. */
+/** Host 交给一个 assistant step 的渲染位置。 */
 export type AssistantStepPart = 'reasoning' | 'response'
 
-/** Structural block shape the routing decision needs; block payloads stay opaque. */
+/** 路由决策所需的结构性块形状；块负载保持不透明。 */
 export interface FlowPartBlock {
   kind: string
 }
 
 /**
- * Whether one assistant block belongs to the flow part this render owns.
- * @param block - block carried by the assistant step node.
- * @param part - `groupPart` handed by the seat, absent on single-render kernels.
- * @returns whether this render should paint the block.
+ * 判断某个 assistant 块是否属于本次渲染所拥有的 flow part。
+ * @param block - assistant step 节点携带的块。
+ * @param part - seat 传入的 `groupPart`，单次渲染的内核上不存在。
+ * @returns 本次渲染是否应绘制该块。
  */
 export function belongsToFlowPart(block: FlowPartBlock, part: AssistantStepPart | undefined): boolean {
   if (part === 'reasoning') return block.kind === 'reasoning'
@@ -39,11 +37,10 @@ export function belongsToFlowPart(block: FlowPartBlock, part: AssistantStepPart 
 }
 
 /**
- * Whether the active streaming tail block belongs to the flow part this render owns.
- * On split kernels (0.1.7+), only the seat owning the tail block may claim the
- * conversation scrollport's follow leader. The inactive part must not register
- * a competing active FollowHost, which would cause frame-by-frame leader fights
- * and jerky autoscrolling.
+ * 判断当前活跃的流式 tail 块是否属于本次渲染所拥有的 flow part。
+ * 在拆分内核（0.1.7+）上，只有拥有该 tail 块的 seat 可以认领对话滚动容器
+ * （scrollport）的 follow leader。非活跃部分不得注册一个与之竞争的活跃
+ * FollowHost，否则会造成逐帧的 leader 争夺与卡顿的自动滚动。
  */
 export function isFlowPartActiveTail(
   blocks: readonly FlowPartBlock[],

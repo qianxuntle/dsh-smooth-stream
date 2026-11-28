@@ -1,10 +1,9 @@
 /**
- * Font and glyph measurement primitives for the smooth caret.
+ * 平滑光标的字体与字形测量原语。
  *
- * Merged from the smooth-cursor-global plugin (MIT). Measure both the glyph ink
- * and the font box: the font box locates the baseline, the glyph ink decides the
- * visible caret height. Centering the ink by height alone makes the caret sit too
- * high in many fonts.
+ * 合并自 smooth-cursor-global 插件（MIT）。同时测量字形墨迹与字体框：
+ * 字体框用于定位基线，字形墨迹决定可见光标的高度。仅按高度对墨迹居中，
+ * 会让光标在许多字体中位置偏高。
  */
 
 export interface GlyphMetrics {
@@ -16,7 +15,7 @@ export interface GlyphMetrics {
 
 let measureContext: CanvasRenderingContext2D | null | undefined
 
-/** The shared 2D context, or null where the environment has no canvas (jsdom). */
+/** 共享的 2D context；环境没有 canvas（jsdom）时为 null。 */
 function context(): CanvasRenderingContext2D | null {
   if (measureContext === undefined) {
     try {
@@ -29,19 +28,18 @@ function context(): CanvasRenderingContext2D | null {
   return measureContext ?? null
 }
 
-/** The glyph whose ink the caret height is taken from. */
+/** 光标高度取自其墨迹的那个字形。 */
 export function glyphSampleFor(el: HTMLElement): string {
   if (el instanceof HTMLInputElement && el.type === 'password') return 'H'
   const value = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
     ? el.value
     : el.textContent
-  // Whitespace cannot match the CJK range: avoid copying a long field just to
-  // remove spaces before asking whether it contains a CJK glyph.
+  // 空白字符不可能匹配 CJK 范围：不必先复制整个长字段再删空格，
+  // 只为判断它是否包含 CJK 字形。
   const visibleText = String(value || el.getAttribute('placeholder') || '')
-  // CJK glyphs often come from a fallback font whose metrics differ from the
-  // Latin face, so measure that face whenever the field uses it. Use the
-  // script's body height rather than "Ag": the synthetic descender in "g" made
-  // numeric and capital-only fields three pixels too tall.
+  // CJK 字形常来自度量与 Latin 字体不同的回退字体，因此字段用到它时就要
+  // 测量该字体。取该文字的字身高度而不是 "Ag"：合成出来的 "g" 下伸部分
+  // 曾让纯数字和纯大写字段高出三个像素。
   return /[\u3400-\u9fff\uf900-\ufaff]/.test(visibleText) ? '国' : 'H'
 }
 
@@ -78,7 +76,7 @@ export interface RectLike {
   height?: number
 }
 
-/** A rect is usable when it is finite and covers some area. */
+/** 当 rect 数值有限且覆盖一定面积时，它就是可用的。 */
 export function usableRect(rect: RectLike | null | undefined): boolean {
   return rect !== null && rect !== undefined
     && Number.isFinite(rect.left)

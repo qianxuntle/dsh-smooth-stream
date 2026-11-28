@@ -1,19 +1,17 @@
 /**
- * Cross-generation access to the client primitive packages.
+ * 跨版本访问客户端 primitives 包。
  *
- * Why this exists instead of plain named imports: a named import the serving
- * kernel no longer exports is simply `undefined` at runtime. React throws
- * minified error #130 ("Element type is invalid … got: undefined") the moment
- * such a value is rendered, and inside a slot entry that crash *abdicates* the
- * entry: the outlet re-renders onto the next survivor — the kernel's own
- * assistant renderer — so the plugin keeps loading, its styles stay injected,
- * its settings channel stays reachable, and yet the streaming takeover silently
- * disappears. That is the "Web half loaded but nothing changes" symptom.
+ * 为什么不用普通的具名导入：服务端内核不再导出的具名导入，在运行时
+ * 就是 `undefined`。这类值一旦被渲染，React 会立即抛出压缩后的
+ * 错误 #130（"Element type is invalid … got: undefined"），而在 slot entry
+ * 内部，这种崩溃会让该 entry *让位*：outlet 会重新渲染到下一个幸存者——
+ * 内核自带的 assistant 渲染器——于是插件继续加载、样式仍被注入、
+ * 设置通道仍可访问，而流式接管却悄无声息地消失。这就是
+ * “Web 侧已加载但毫无变化”的症状。
  *
- * Icons live in `harnessIcons.ts`, which probes the same way for the renamed
- * glyph exports. What remains here is the block renderers and the clipboard
- * helper the takeover renders itself, each read out of the module table and
- * given a safe stand-in when this build does not ship it.
+ * 图标位于 `harnessIcons.ts`，它对改名后的 glyph 导出做同样的探测。
+ * 这里剩下的是接管自身渲染的块渲染器和剪贴板辅助函数，它们都从模块
+ * 表中读取，并在当前构建未提供时给出安全的替代实现。
  */
 
 import type { ComponentType } from 'react'
@@ -23,44 +21,43 @@ import * as primitivesModule from '@deepseek-ai/dsh-client-ui-primitives'
 type Primitives = typeof import('@deepseek-ai/dsh-client-ui-primitives')
 type Attachment = typeof import('@deepseek-ai/dsh-client-ui-attachment')
 
-/** Runtime view over one client module table entry. */
+/** 对某个客户端模块表条目的运行时视图。 */
 type ModuleTable = Record<string, unknown>
 
 const primitives = primitivesModule as unknown as ModuleTable
 const attachment = attachmentModule as unknown as ModuleTable
 
-/** True for anything React can render as an element type. */
+/** 对任何 React 能作为元素类型渲染的值返回 true。 */
 function isRenderable(value: unknown): value is ComponentType<never> {
   return typeof value === 'function'
     || (typeof value === 'object' && value !== null && '$$typeof' in (value as object))
 }
 
-/** Read one primitive, `undefined` when this build does not export it. */
+/** 读取一个 primitive；当前构建未导出时为 `undefined`。 */
 function primitive(name: string): unknown {
   return primitives[name]
 }
 
 /**
- * Plain-text stand-in for the markdown renderer. Only reachable on a build
- * that ships no `MarkdownText` at all, where the takeover is skipped anyway
- * (see {@link markdownAvailable}) — it exists so a stray render degrades to
- * text instead of throwing.
+ * markdown 渲染器的纯文本替代实现。仅在完全不提供 `MarkdownText` 的构建上
+ * 才会走到这里，而那种构建本来就会跳过接管（见 {@link markdownAvailable}）——
+ * 它的存在是为了让零星的渲染退化为文本，而不是抛错。
  */
 function PlainTextFallback({ text }: { readonly text?: string }) {
   return <div>{text ?? ''}</div>
 }
 
-/** Stand-in for an optional block renderer: render nothing, never throw. */
+/** 可选块渲染器的替代实现：什么都不渲染，也绝不抛错。 */
 function NullBlock(): null {
   return null
 }
 
-/** Pass-through stand-in for `Tooltip`: keep the trigger, drop the chrome. */
+/** `Tooltip` 的透传替代实现：保留触发元素，丢弃外层装饰。 */
 function PassthroughTooltip({ children }: { readonly children?: unknown }) {
   return <>{children as never}</>
 }
 
-/** Whether this build ships the real markdown renderer the takeover needs. */
+/** 当前构建是否提供接管所需的真实 markdown 渲染器。 */
 export const markdownAvailable = isRenderable(primitive('MarkdownText'))
 
 export const MarkdownText = (
@@ -79,7 +76,7 @@ export const ImageGallery = (
   isRenderable(attachment.ImageGallery) ? attachment.ImageGallery : NullBlock
 ) as unknown as Attachment['ImageGallery']
 
-/** Clipboard write with a `navigator.clipboard` fallback for older shapes. */
+/** 剪贴板写入，针对旧形态提供 `navigator.clipboard` 回退。 */
 async function fallbackWriteClipboard(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text)

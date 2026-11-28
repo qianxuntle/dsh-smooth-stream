@@ -1,6 +1,6 @@
 import type { BubblePerformanceReport } from '../performance.ts'
 
-/** Short, bounded sampler covering the send gesture and its animation. */
+/** 短时、有界的采样器，覆盖发送手势及其动画。 */
 export function createSendPerformance(
   enabled: () => boolean,
   publish: (report: BubblePerformanceReport) => void,

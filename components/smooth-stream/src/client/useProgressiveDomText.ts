@@ -1,11 +1,9 @@
 /**
- * Progressive text reveal for opaque Agent renderers.
+ * 面向不透明 Agent 渲染器的渐进式文字揭示。
  *
- * Slot renderers own arbitrary React trees, so the generic integration cannot
- * clone or classify their business components. This hook leaves that tree and
- * all of its event handlers in place, and only paces visible Text node data
- * while the row belongs to the live Agent turn. No clip, mask, overlay, or
- * duplicate accessibility tree is introduced.
+ * Slot 渲染器拥有任意 React 树，因此通用集成无法克隆或分类它们的业务组件。
+ * 此 hook 原样保留该树及其所有事件处理器，只在行属于实时 Agent 回合时对可见
+ * Text 节点的数据做节奏控制。不引入 clip、mask、覆盖层，也不复制无障碍树。
  */
 
 import { useLayoutEffect, type RefObject } from 'react'
@@ -19,17 +17,16 @@ interface TextRevealRecord {
   shown: number
 }
 
-/** Last presented text per root, retained across follow lifecycle flips. */
+/** 每个根节点最近一次呈现的文字，在 follow 生命周期切换之间保留。 */
 const ledgerByRoot = new WeakMap<HTMLElement, Map<Text, TextRevealRecord>>()
 
 /**
- * Reveal frontier kept per root when a Text node leaves the document.
+ * 当某个 Text 节点离开文档时，按根节点保留的揭示前沿。
  *
- * React re-renders the streaming tail by replacing nodes instead of editing them
- * in place, and a replacement arrives as a brand-new Text with no record. Writing
- * an empty string for it re-typed text the reader had already seen — which is
- * what the output "rewinding" looked like. A replacement whose text still starts
- * with the presented prefix now continues from that prefix instead.
+ * React 会通过替换节点而非原地编辑来重新渲染流式尾部，替换进来的节点是一个全新
+ * 的 Text，没有任何记录。若为它写入空字符串，就会把读者已看过的文字重新打一遍
+ * —— 这正是输出看起来“倒带”的原因。若替换后的文字仍以已呈现的前缀开头，现在
+ * 就改为从该前缀继续。
  */
 interface TextRevealCarry {
   chars: readonly string[]
@@ -67,10 +64,9 @@ function commonPrefix(left: readonly string[], right: readonly string[]): number
 }
 
 /**
- * Pace text inside a renderer whose React component is intentionally opaque.
- * Initial content is revealed only for a genuinely new row; later mutations
- * stay paced until `enabled` becomes false, at which point the full renderer
- * content is restored synchronously before paint.
+ * 为 React 组件有意保持不透明的渲染器中的文字控制节奏。
+ * 初始内容仅在确实是新行时才揭示；之后的变更持续控制节奏，直到 `enabled` 变为
+ * false，此时会在 paint 之前同步恢复渲染器的完整内容。
  */
 export function useProgressiveDomText(
   rootRef: RefObject<HTMLElement | null>,
@@ -120,9 +116,9 @@ export function useProgressiveDomText(
     }
 
     /**
-     * Frontier a replacement may inherit. Its text has to still begin with the
-     * presented prefix, so a character the reader never saw is never skipped;
-     * the entry is consumed once, so the siblings of a split reveal normally.
+     * 替换节点可以继承的前沿。其文字必须仍以已呈现的前缀开头，因此读者从未见过
+     * 的字符绝不会被跳过；该条目只会被消费一次，所以被拆分出的兄弟节点会各自正常
+     * 揭示。
      */
     const takeCarry = (chars: readonly string[]): number => {
       const list = carryLedger()
@@ -231,7 +227,7 @@ export function useProgressiveDomText(
       forEachText(from, (text) => {
         if (root.contains(text)) return
         const record = records.get(text)
-        // Hand the frontier to whatever replaces this node before dropping it.
+        // 在丢弃该节点之前，把它的揭示前沿交给接替它的节点。
         if (record !== undefined) rememberCarry(record)
         records.delete(text)
         pending.delete(text)
@@ -240,8 +236,8 @@ export function useProgressiveDomText(
 
     const scheduleFrame = (): void => {
       if (stopped || pending.size === 0 || frameTaskId !== null) return
-      // Ride the shared document clock instead of a private rAF chain, so
-      // tool-output reveal cannot race the assistant reveal or the follower.
+      // 搭乘共享的文档时钟，而不是私有的 rAF 链，这样 tool-output 的揭示就不会
+      // 与 assistant 揭示或跟随器相互竞争。
       frameTaskId = coordinator.registerTask({
         onSimulate: (_dtMs, now) => frame(now),
       })
@@ -305,10 +301,9 @@ export function useProgressiveDomText(
         targetChars,
         displayedChars,
         active: pending.size > 0,
-        // This path reveals a node at a time and never observes the model
-        // stream's own end, so it cannot claim a terminal drain. Reporting
-        // `false` keeps the follower's terminal phase driven by the smoother
-        // that actually owns the completion signal.
+        // 这条路径逐节点揭示，且从不观察模型流自身的结束，因此无法声明进入收尾
+        // 排空。报告 `false` 可让跟随器的收尾阶段由真正持有完成信号的 smoother
+        // 驱动。
         producerComplete: false,
       })
       if (pending.size === 0) {
@@ -350,9 +345,8 @@ export function useProgressiveDomText(
       observer?.disconnect()
       for (const [node, record] of records) {
         const controlled = record.chars.slice(0, record.shown).join('')
-        // React may have committed a terminal replacement in the same mutation
-        // phase that disables this hook. Never overwrite that newer renderer
-        // value with the previous controlled source during layout cleanup.
+        // React 可能在禁用此 hook 的同一个变更阶段提交了收尾替换。绝不要在 layout
+        // 清理期间用上一份受控源值覆盖那个更新的渲染器值。
         if (node.isConnected && node.data === controlled) {
           write(node, record.full)
         }

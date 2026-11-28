@@ -3,10 +3,9 @@ import { useConversationFollow } from './teleprompterGlide.ts'
 import css from './TypewriterAssistantNodeView.module.css'
 
 /**
- * Document-flow host that owns conversation-port follow while `active`.
- * Shared by assistant blocks and every other Agent Chat row. `onGrowth` lets
- * generic wrapped renderers re-arm one glide when their DOM grows without
- * requiring a business-kind-specific lifecycle predicate.
+ * document-flow host：在 `active` 期间负责 conversation-port 跟随。
+ * 由 assistant 块和其他所有 Agent Chat 行共用。`onGrowth` 让通用的包裹渲染器
+ * 在其 DOM 增长时重新触发一次 glide，而无需业务类型专属的生命周期谓词。
  */
 export function FollowHost({
   active,
@@ -35,12 +34,12 @@ export function FollowHost({
   revealScaleRef?: { current: number } | undefined
   predictive?: boolean
   predictiveRef?: { current: boolean } | undefined
-  /** False leaves conversation bottom-follow to the Host. */
+  /** 为 false 时把会话底部跟随交给 Host。 */
   controlScroll?: boolean
   hostRef?: { current: HTMLDivElement | null } | undefined
   children: ReactNode
   className?: string | undefined
-  /** Optional marker for a generic row's one-shot entrance animation. */
+  /** 可选标记，用于通用行的一次性入场动画。 */
   entranceActive?: boolean | undefined
 }) {
   const localRootRef = useRef<HTMLDivElement>(null)

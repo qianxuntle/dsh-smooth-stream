@@ -1,5 +1,5 @@
-/* Mirrors the shipped PluginCard chrome without importing an internal module
-   from another client package. */
+/* 镜像内置 PluginCard 的外观，同时不引入另一个 client
+   package 的内部模块。 */
 
 .card {
   list-style: none;
@@ -320,9 +320,9 @@
   outline-offset: 1px;
 }
 
-/* The page face (sidebar Plugins page, view: 'page'): the page host draws its
-   own card, title, icon and breadcrumb around this body, so the card chrome and
-   the body's card-specific inset are dropped rather than nested inside it. */
+/* 页面形态（侧边栏 Plugins 页，view: 'page'）：页面宿主会围绕此 body 自行绘制
+   卡片、标题、图标和面包屑，因此丢弃卡片外观以及
+   body 中针对卡片的内边距，而不是把它们嵌套进去。 */
 .page,
 .page:hover {
   border: 0;

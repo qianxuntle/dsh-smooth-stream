@@ -1,4 +1,4 @@
-/** Staged form state for the plugin-owned smooth-stream settings RPC. */
+/** 插件自有的 smooth-stream 设置 RPC 的分阶段表单状态。 */
 
 import { createSnapshotStore, type SnapshotStore } from './clientStore.ts'
 import { type FoldHeight, type FoldOverride, type FoldState } from '../fold-policy.ts'
@@ -17,7 +17,7 @@ import type {
 } from '../settings-api.ts'
 import type { SmoothStreamSettingsApi } from './smooth-stream-settings-api.ts'
 
-/** What the smooth-stream card renders. It remains visible while its Host RPC loads. */
+/** smooth-stream 卡片渲染的内容。Host RPC 加载期间它保持可见。 */
 export interface SmoothStreamCardState {
   status: 'loading' | 'ready' | 'unavailable'
   writable: boolean
@@ -44,7 +44,7 @@ export interface SmoothStreamCardState {
   restartRequired: boolean
 }
 
-/** The registration-side face injected into the settings slot renderer. */
+/** 注入到设置槽渲染器的注册侧接口。 */
 export interface SmoothStreamCardFace {
   hooks: {
     smoothStreamCard: SnapshotStore<SmoothStreamCardState>
@@ -56,7 +56,7 @@ export interface SmoothStreamCardFace {
   upgrade: () => void
 }
 
-/** Bridges the plugin's protected Host interface onto a staged settings form. */
+/** 把插件受保护的 Host 接口桥接到分阶段设置表单。 */
 export class SmoothStreamCardController {
   private readonly store = createSnapshotStore<SmoothStreamCardState>(this.projection())
   private loaded: StreamSettingsView | undefined
@@ -73,27 +73,27 @@ export class SmoothStreamCardController {
 
   constructor(private readonly api: SmoothStreamSettingsApi) {}
 
-  /** Begin the background read after the card has been registered. */
+  /** 卡片注册后开始后台读取。 */
   start(): void {
     void this.load()
   }
 
-  /** Ignore a late response after the surrounding optional services unload. */
+  /** 周边可选服务卸载后，忽略迟到的响应。 */
   stop(): void {
     this.loadGeneration += 1
   }
 
-  /** Current card snapshot, also consumed by the streaming preference cell. */
+  /** 当前卡片快照，流式偏好单元格也会消费。 */
   getSnapshot(): SmoothStreamCardState {
     return this.store.getSnapshot()
   }
 
-  /** Subscribe to state changes. */
+  /** 订阅状态变化。 */
   subscribe(listener: () => void): () => void {
     return this.store.subscribe(listener)
   }
 
-  /** Build the face consumed by the settings slot renderer. */
+  /** 构建供设置槽渲染器消费的接口面。 */
   inject(): SmoothStreamCardFace {
     return {
       hooks: { smoothStreamCard: this.store },
@@ -176,10 +176,10 @@ export class SmoothStreamCardController {
     }
   }
 
-  /** Complete settings projection consumed by the live SettingsCell bridge. */
+  /** 由实时 SettingsCell 桥接消费的完整设置投影。 */
   values(): StreamSettings {
-    // The retired switch is not editable; the saved document keeps whatever the
-    // profile already stored, and the card never writes it.
+    // 已停用的开关不可编辑；保存的文档保留 profile 中已有的值，
+    // 卡片永远不会写入它。
     return {
       thinkAutoExpand: DEFAULT_STREAM_SETTINGS.thinkAutoExpand,
       diagnosticsEnabled: this.loadedDebug?.diagnosticsEnabled ?? false,
@@ -206,8 +206,8 @@ export class SmoothStreamCardController {
         this.loadedDebug = debug
       } catch {
         if (generation !== this.loadGeneration) return
-        // Older hosts expose the original settings endpoints only. Keep the
-        // card usable and hide debug-only controls until the host is upgraded.
+        // 较旧的 Host 只暴露原始设置端点。保持卡片可用，并在 Host 升级前
+        // 隐藏仅调试用的控件。
         this.loadedDebug = undefined
       }
     } catch {

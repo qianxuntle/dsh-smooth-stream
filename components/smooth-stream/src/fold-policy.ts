@@ -71,15 +71,14 @@ export function foldStateFor(policy: ThinkFoldPolicy, running: boolean): FoldSta
 }
 
 /**
- * How the plugin treats the Turn-level process fold.
+ * 插件如何处理回合级的过程折叠。
  *
- * The kernel folds a completed Turn's process into its `worked for X` line
- * according to the work-details policy. `follow` leaves that decision alone;
- * the other two answers override it once per Turn.
+ * 内核按工作详情策略，把已完成回合的过程折叠为 `worked for X` 行。
+ * `follow` 表示不干预该决定；另外两个取值会在每个回合覆盖一次。
  */
 export type FoldOverride = 'follow' | 'expanded' | 'collapsed'
 
-/** Default keeps the kernel in charge, so the plugin changes nothing until asked. */
+/** 默认由内核决定，因此在被要求之前插件不做任何改动。 */
 export const DEFAULT_TURN_FOLD: FoldOverride = 'follow'
 
 /**

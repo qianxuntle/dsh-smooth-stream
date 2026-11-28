@@ -1,4 +1,4 @@
-/** Browser adapter for the Host-owned smooth-stream settings RPC. */
+/** 面向 Host 侧 smooth-stream 设置 RPC 的浏览器端适配器。 */
 
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import { DEFAULT_THINK_FOLD, DEFAULT_TURN_FOLD, isFoldHeight, isFoldOverride, isFoldState } from '../fold-policy.ts'
@@ -82,7 +82,7 @@ function accepted(result: Awaited<ReturnType<ConnectionHandle['rpc']['call']>>):
   return result.value
 }
 
-/** Narrow client contract consumed by the staged settings-card controller. */
+/** 由分阶段的设置卡片 controller 消费的窄客户端契约。 */
 export interface SmoothStreamSettingsApi {
   read(): Promise<StreamSettingsView>
   write(settings: Pick<StreamSettings, 'enabled' | 'controlScroll' | 'motionPreference' | 'thinkRunning' | 'thinkSettled' | 'thinkHeight' | 'turnFold' | 'logarithmicFade'> & Partial<Pick<StreamSettings, 'debugEnabled' | 'debugTuning'>>): Promise<StreamSettingsView>
@@ -91,7 +91,7 @@ export interface SmoothStreamSettingsApi {
   upgrade(): Promise<StreamUpgradeView>
 }
 
-/** Build the typed facade over the generic Connection RPC service. */
+/** 在通用 Connection RPC 服务之上构建带类型的门面。 */
 export function createSmoothStreamSettingsApi(connection: ConnectionHandle): SmoothStreamSettingsApi {
   return {
     async read(): Promise<StreamSettingsView> {

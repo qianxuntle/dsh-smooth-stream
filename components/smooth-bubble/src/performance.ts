@@ -8,7 +8,7 @@ export interface TranscriptMetrics {
   anticipatedScrollPx?: number
 }
 
-/** Timing only: never include the message, DOM, session ID or request payload. */
+/** 仅包含时序数据：绝不包含消息、DOM、会话 ID 或请求负载。 */
 export interface BubblePerformanceReport {
   recordedAt: number
   outcome: 'finished' | 'cancelled' | 'no-bubble'
@@ -32,7 +32,7 @@ export interface BubblePerformanceReport {
   longTaskMs: number[]
 }
 
-/** Validate and copy only the bounded timing vocabulary from a Client report. */
+/** 仅校验并复制来自 Client 上报的有界时序字段。 */
 export function parseBubblePerformance(value: unknown): BubblePerformanceReport | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const v = value as Record<string, unknown>

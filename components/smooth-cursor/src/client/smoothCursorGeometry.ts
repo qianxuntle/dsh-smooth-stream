@@ -1,7 +1,7 @@
 /**
- * Caret geometry, merged from the smooth-cursor-global plugin (MIT): the
- * contenteditable caret rect (with Chromium's empty-box and BR fallbacks) and the
- * mirror-element measurement used for inputs and textareas.
+ * 光标几何，合并自 smooth-cursor-global 插件（MIT）：contenteditable 光标的
+ * 矩形（含 Chromium 空盒与 BR 的回退处理），以及用于 input 和 textarea 的
+ * 镜像元素测量。
  */
 
 import { CONTENTEDITABLE_SELECTORS, type CursorField } from './smoothCursorFields.ts'
@@ -65,9 +65,8 @@ function contentEditableCaretRect(
     return { left: nativeRect.left, top: nativeRect.top, height: nativeRect.height || lineHeight }
   }
 
-  // Chromium returns an empty 0x0 rectangle when a Lexical selection sits inside
-  // an empty paragraph or beside a BR. Measure the nearest real node instead of
-  // inserting a marker into Lexical's managed DOM.
+  // 当 Lexical 的选区位于空段落内或紧邻 BR 时，Chromium 会返回 0x0 的空矩形。
+  // 此时改为测量最近的真实节点，而不是向 Lexical 管理的 DOM 中插入标记。
   const container = range.startContainer
   const offset = range.startOffset
   const probe = range.cloneRange()
@@ -139,12 +138,12 @@ function contentEditableCaretRect(
 }
 
 /**
- * Mirror-element measurement: replicate the field's font, place a marker at the
- * caret offset, and read its screen coordinates.
+ * 镜像元素测量：复刻输入字段的字体，在光标偏移处放置一个标记，
+ * 然后读取其屏幕坐标。
  */
 export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly): CaretPosition | null {
-  // The active caret frame already measures its field for compositor carry.
-  // Reuse that read rather than forcing another layout after overlay writes.
+  // 活跃的光标帧已经为合成器 carry 测量过其字段。
+  // 复用这次读取，而不是在 overlay 写入后强制再触发一次 layout。
   const rect = measuredRect ?? el.getBoundingClientRect()
   if (rect.width <= 0 || rect.height <= 0) return null
   const computed = getComputedStyle(el)
@@ -163,7 +162,7 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
     const range = selection.isCollapsed
       ? selection.getRangeAt(0) : selection.getRangeAt(0).cloneRange()
     if (!selection.isCollapsed) {
-      // Measure the active end without collapsing or otherwise changing Selection.
+      // 在不折叠、也不以其他方式改动 Selection 的前提下测量活动端。
       range.setStart(selection.focusNode, selection.focusOffset)
       range.collapse(true)
     }
@@ -176,10 +175,10 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
     const lineTop = hasRangeRect && rangeRect !== null ? rangeRect.top : rect.top + paddingTop
     const x = hasRangeRect && rangeRect !== null ? rangeRect.left : rect.left + paddingLeft
     const cursorTop = lineTop + Math.max(0, (inlineBoxHeight - cursorHeight) / 2) + 1
-    // CodeMirror stretches .cm-content to the full document height and width —
-    // the .cm-scroller ancestor is the real viewport — so the content's own rect
-    // never clips a caret that scrolled out of view. Intersect with the scroller
-    // when the field lives inside one (a no-op for the composer).
+    // CodeMirror 会把 .cm-content 拉伸到整个文档的高度和宽度——
+    // 真正的视口是 .cm-scroller 祖先节点——因此内容自身的矩形
+    // 永远不会裁剪已滚出视野的光标。当字段位于 scroller 内时
+    // 与其求交（对 composer 而言是空操作）。
     let clipLeft = rect.left
     let clipTop = rect.top
     let clipRight = rect.right
@@ -211,13 +210,13 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
     ? el.selectionStart : el.selectionEnd) ?? el.value.length
   const isTextarea = el instanceof HTMLTextAreaElement
   const isPassword = el instanceof HTMLInputElement && el.type === 'password'
-  // getBoundingClientRect is the border box: content starts after border + padding.
+  // getBoundingClientRect 返回的是 border box：内容从 border + padding 之后开始。
   const borderTop = Number.parseFloat(computed.borderTopWidth) || 0
   const borderLeft = Number.parseFloat(computed.borderLeftWidth) || 0
 
-  // The mirror holds value.substring(0, selection) plus a zero-width marker, so
-  // the selection has to be read first and then decide whether to carry
-  // text-align: centering an empty value would park the marker mid-field.
+  // 镜像元素承载 value.substring(0, selection) 加一个零宽标记，因此
+  // 必须先读取 selection，再决定是否沿用 text-align：
+  // 对空值做居中对齐会把标记停在字段中间。
   const previewText = el.value.substring(0, selection)
   const useTextAlign = previewText.length > 0 ? (computed.textAlign || 'start') : 'start'
 
@@ -251,21 +250,21 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
   const mirrorRect = mirror.getBoundingClientRect()
   const glyph = fontGlyphMetrics(computed.font, fontSize, glyphSampleFor(el))
   const inlineBoxHeight = markerRect.height || fontSize
-  // Canvas metrics are already CSS pixels; scaling them to markerRect's line-height
-  // box inflated a 10px numeric glyph to 12.8px.
+  // Canvas 度量本身已是 CSS 像素；若按 markerRect 的 line-height 盒缩放，
+  // 会把 10px 的数字字形放大到 12.8px。
   const cursorHeight = Math.max(2, glyph.actualAscent + glyph.actualDescent)
-  // Rasterised glyph edges land one physical pixel below the mathematical box in
-  // Chromium; apply the same optical offset to the synthetic caret.
+  // 在 Chromium 中，栅格化后的字形边缘落在数学盒下方一个物理像素处；
+  // 对合成光标施加同样的光学偏移。
   const glyphOffsetTop = Math.max(0, (inlineBoxHeight - cursorHeight) / 2) + 1
   const cursorWidth = Math.min(2, Math.max(1, fontSize * 0.08))
   let cursorTop: number
   if (isTextarea) {
-    // markerRect already includes the line-height leading; adding another
-    // half-leading here was the source of cross-component misalignment.
+    // markerRect 已包含 line-height 的行距；在此再加一份
+    // 半行距正是跨组件错位的根源。
     cursorTop = rect.top + borderTop + paddingTop
       + (markerRect.top - mirrorRect.top) - el.scrollTop + glyphOffsetTop
   } else {
-    // A single-line input centers its line box inside the content box.
+    // 单行 input 会将其行盒居中于内容盒内。
     const paddingBottom = Number.parseFloat(computed.paddingBottom) || 0
     const contentHeight = el.clientHeight - paddingTop - paddingBottom
     const lineBoxTop = rect.top + borderTop + paddingTop + (contentHeight - lineHeight) / 2
@@ -274,7 +273,7 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
   const x = rect.left + borderLeft + paddingLeft + markerRect.left - mirrorRect.left - el.scrollLeft
   text.data = ''
 
-  // Scrolled-out rows and off-viewport positions hide the caret.
+  // 滚出视野的行以及视口外的位置会隐藏光标。
   if (x < rect.left - 1 || x > rect.right + 1 || cursorTop < rect.top - 1 || cursorTop > rect.bottom - 1) {
     return null
   }

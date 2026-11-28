@@ -7,7 +7,7 @@ interface LongFrame extends PerformanceEntry {
   scripts: Array<{ sourceURL: string; sourceFunctionName: string; invoker: string; duration: number; forcedStyleAndLayoutDuration: number }>
 }
 
-/** Inspect actual Host structure and buffered long frames, without CDP or a panel. */
+/** 检查真实的 Host 结构和已缓冲的 long frame，无需 CDP，也无需面板。 */
 export function installRuntimeDiagnostics(publish: (value: RuntimeDiagnostics) => void): () => void {
   const longFrames: RuntimeDiagnostics['longFrames'] = []
   const wallpaperRender: NonNullable<RuntimeDiagnostics['wallpaperRender']> = []

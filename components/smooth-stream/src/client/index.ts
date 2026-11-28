@@ -1,8 +1,8 @@
 import { createElement, useMemo, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-// Type-only: the connection Context merge and the plugins section's SlotMap
-// entry ('settings.plugin.item').
+// 仅类型：connection 的 Context 合并，以及 plugins 分区的 SlotMap
+// 条目（'settings.plugin.item'）。
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -12,15 +12,14 @@ import type { AssistantStepPart } from './flowPart.ts'
 import { wrapFollowNodeView, type FollowWrapProps } from './TypewriterToolNodeView.tsx'
 import { SmoothStreamCard } from './SmoothStreamCard.tsx'
 import { SmoothStreamPluginsPage } from './SmoothStreamPluginsPage.tsx'
-// Fork features kept across the upstream merge (upstream has none of these).
+// 在上游 merge 中保留下来的 fork 特性（上游没有这些）。
 import { installTableHoverStability } from './tableHoverStability.ts'
 import { installLongTranscriptContainment } from './longTranscriptContainment.ts'
 import { installChatFlowStyleIsolation } from './chatFlowStyleIsolation.ts'
 import { installStatsDialogPlacement } from './anchorOverlayPlacement.ts'
 
-// Exported so the offline verifier can render the built bundle exactly as the
-// two hosts do — the components are the only carriers of the switches, and the
-// client specs cannot run against prebuilt bundles.
+// 导出以便离线校验器能像两个 host 那样精确渲染构建后的 bundle ——
+// 组件是这些开关的唯一载体，而 client specs 无法针对预构建的 bundle 运行。
 export { SmoothStreamCard, type SmoothStreamCardProps } from './SmoothStreamCard.tsx'
 export { SmoothStreamPluginsPage, type SmoothStreamPluginsPageProps } from './SmoothStreamPluginsPage.tsx'
 import { SmoothStreamCardController } from './smooth-stream-card-controller.ts'
@@ -32,22 +31,20 @@ import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL, type StreamConfig } from '..
 import { DEFAULT_STREAM_SETTINGS, STREAM_SETTINGS_NS, type StreamSettings } from '../settings.ts'
 
 /**
- * Cordis services required by the browser half. Only `slots` is load-bearing
- * for the stream itself; locale and Connection power the configuration card
- * and are wired through `ctx.inject` below so a deployment without them still
- * streams with defaults.
+ * 浏览器端所需的 Cordis 服务。对流本身而言只有 `slots` 是必需的；
+ * locale 和 Connection 用于驱动配置卡片，并通过下文的 `ctx.inject` 接入，
+ * 因此即使部署中缺少它们，也能以默认配置继续流式渲染。
  */
 export const inject = ['slots']
 
 type AssistantProps = ChatNodeViewProps<'assistant-step'>
 
 /**
- * Structural view of the slot registry for the 0.1.7 sidebar Plugins page.
+ * 0.1.7 侧边栏 Plugins 页面所用 slot registry 的结构视图。
  *
- * The page's `plugins.row.config` keyed slot is absent from the client typings this
- * package pins (`0.1.0-rc.6`), and one registration only ever needs `inject` and
- * `register`, so those two methods are named here rather than widening the whole
- * registry.
+ * 该页面的 `plugins.row.config` keyed slot 不在本包锁定的 client typings（`0.1.0-rc.6`）中，
+ * 而一次注册只需要 `inject` 和 `register`，因此这里只声明这两个方法，
+ * 而不是放宽整个 registry。
  */
 interface PluginsPageSlots {
   inject(slot: string, register: () => unknown): unknown
@@ -55,28 +52,28 @@ interface PluginsPageSlots {
 }
 
 /**
- * Structural view of the kernel's `conversation.chat.reasoning.body` dispatch
- * seat. The client typings this package pins predate that child slot, and the
- * takeover only ever dispatches this one key, so the seat is named
- * structurally rather than widening the whole registry.
+ * 内核 `conversation.chat.reasoning.body` dispatch seat 的结构视图。
+ * 本包锁定的 client typings 早于该 child slot，而 takeover 只会
+ * dispatch 这一个 key，因此这里以结构化方式声明该 seat，
+ * 而不是放宽整个 registry。
  */
 interface ReasoningBodyDispatch {
   (key: 'conversation.chat.reasoning.body', owner: { text: string; running: boolean }): ReactNode
 }
 
-/** uSES-compatible boolean store for one slot-derived fact. */
+/** 与 uSES 兼容的布尔 store，表示一项由 slot 推导出的事实。 */
 interface SlotFact {
   readonly getSnapshot: () => boolean
   readonly subscribe: (listener: () => void) => () => void
-  /** Re-read the registry and wake subscribers only when the fact flipped. */
+  /** 重新读取 registry，仅在事实发生翻转时才唤醒订阅者。 */
   readonly sync: () => void
 }
 
 /**
- * Build a boolean signal over a live registry read, so a rendered view can
- * follow a slot's contribution count without polling it.
- * @param read - reads the current truth from the registry.
- * @returns the signal, seeded from the first read.
+ * 基于实时 registry 读取构建一个布尔信号，使渲染视图无需轮询
+ * 即可跟踪某个 slot 的贡献数量。
+ * @param read - 从 registry 读取当前真值。
+ * @returns 该信号，以首次读取的结果作为初始值。
  */
 function createSlotFact(read: () => boolean): SlotFact {
   let value = read()
@@ -100,30 +97,26 @@ const STREAM_MODES: readonly string[] = ['typewriter', 'teleprompter']
 const STREAM_PRESETS: readonly string[] = ['realtime', 'balanced', 'silky']
 
 /**
- * The assistant renderer owns its own character queue and conversation
- * follower, so wrapping it again would create two scroll owners. Human input
- * stays immediate; every Agent-owned output renderer goes through the same
- * generic follow boundary. This is deliberately keyed by the owner that
- * provides the renderer, not by individual tool names, so new Context,
- * Command, and Tool rows are covered automatically.
+ * assistant 渲染器拥有自己的字符队列和 conversation follower，
+ * 因此再次包装它会创建两个 scroll owner。人工输入保持立即显示；
+ * 每个由 Agent 拥有的输出渲染器都经过同一个通用 follow 边界。
+ * 这里刻意按提供渲染器的 owner 划分，而不是按单个 tool 名称划分，
+ * 因此新增的 Context、Command 和 Tool 行都会自动覆盖。
  *
- * Host chrome and controllers are excluded on a different rule: `turn-process`
- * (the completed-turn process summary control) and `turn-tail` (the turn usage
- * footer) are not Agent output. The Host renders them as bare controls and
- * flips their visibility itself, so wrapping them has three measured costs and
- * no benefit:
+ * Host chrome 和控制器按另一条规则排除：`turn-process`
+ * （已完成轮次的 process 摘要控件）和 `turn-tail`（轮次用量页脚）
+ * 不是 Agent 输出。Host 将它们渲染为裸控件并自行切换其可见性，
+ * 因此包装它们有三项可度量的代价，且没有收益：
  *
- * 1. The wrapper element defeats ChatView's `.flowItem:empty { display: none }`
- *    rule. A `turn-process` renderer returns null whenever the Host's fold is
- *    unavailable (e.g. `processWindowReady === false`), and that null render is
- *    exactly what the `:empty` rule exists to erase; with a wrapper the row
- *    stays in flow and still consumes the 16px column gap, painting an empty
- *    band where the fold control should be.
- * 2. The summary label (`N tool calls · M messages`) is not streamed model
- *    text, so pushing it through the character-reveal engine is wrong by
- *    construction.
- * 3. The row would inherit the generic entrance animation (opacity + clip-path)
- *    on a row the Host may mount and hide inside a single commit.
+ * 1. 包装元素会破坏 ChatView 的 `.flowItem:empty { display: none }` 规则。
+ *    当 Host 的 fold 不可用（例如 `processWindowReady === false`）时，
+ *    `turn-process` 渲染器会返回 null，而这个 null 渲染正是 `:empty`
+ *    规则要擦除的情况；有了包装元素后，该行仍留在 flow 中，
+ *    并继续消耗 16px 的列间距，在 fold 控件本应出现的位置绘制出一条空带。
+ * 2. 摘要标签（`N tool calls · M messages`）不是流式模型文本，
+ *    因此把它送进字符揭示引擎从构造上就是错误的。
+ * 3. 该行会继承通用入场动画（opacity + clip-path），
+ *    而 Host 可能在同一 commit 内挂载并隐藏这一行。
  */
 const SKIP_WRAP = new Set([
   'assistant-step',
@@ -135,22 +128,21 @@ const SKIP_WRAP = new Set([
   'tool-call',
 ])
 
-/** React function/class or an exotic component such as memo/forwardRef/lazy. */
+/** React 函数/类组件，或 memo/forwardRef/lazy 之类的特殊组件。 */
 function isWrappableComponent(value: unknown): value is ComponentType<FollowWrapProps> {
   return typeof value === 'function'
     || (value !== null && typeof value === 'object' && '$$typeof' in value)
 }
 
 /**
- * Registrant diagnostics label of one stored entry.
+ * 单个已存储 entry 的 registrant 诊断标签。
  *
- * Every published kernel records it on the entry itself
- * (`StoredEntry.registrant`), never inside `options`: the older
- * `options`-shaped read below never matched a real runtime, which left the
- * takeover's own registrations excluded only by component identity. Read the
- * real field, and keep the `options` shape as a defensive fallback.
- * @param entry - one entry from `slots.entries`.
- * @returns the registrant label, or undefined when the kernel recorded none.
+ * 所有已发布的内核都把它记录在 entry 自身上（`StoredEntry.registrant`），
+ * 而不会放在 `options` 里：下面那种旧的 `options` 形状读取
+ * 从未匹配过真实 runtime，导致 takeover 自身的注册只能靠组件身份排除。
+ * 应读取真实字段，并保留 `options` 形状作为防御性回退。
+ * @param entry - 来自 `slots.entries` 的一个 entry。
+ * @returns registrant 标签；内核未记录任何标签时返回 undefined。
  */
 function entryRegistrant(entry: object): string | undefined {
   const shaped = entry as { registrant?: string | undefined; options?: { registrant?: string | undefined } }
@@ -158,13 +150,12 @@ function entryRegistrant(entry: object): string | undefined {
 }
 
 /**
- * Read the Host-bridged boot config. The inline script is produced by this
- * plugin's Host half from a schema-validated value, so only the structural
- * guarantees that could break between the two halves are re-checked: the
- * global is absent when the client runs without its Host entry (defaults
- * apply), and any present-but-malformed value fails loudly instead of
- * rendering a half-configured view.
- * @returns The resolved configuration for the assistant node view.
+ * 读取由 Host 桥接的 boot config。内联脚本由本插件的 Host 半边
+ * 根据经 schema 校验的值生成，因此这里只重新检查两半之间可能失效的
+ * 结构保证：当 client 在没有对应 Host 入口的情况下运行时该 global
+ * 缺失（此时使用默认值）；任何存在但格式错误的值都会直接报错，
+ * 而不是渲染出一个只配置了一半的视图。
+ * @returns 用于 assistant 节点视图的已解析配置。
  */
 function readBootConfig(): StreamConfig {
   const raw = (globalThis as Record<string, unknown>)[STREAM_BOOT_GLOBAL]
@@ -186,17 +177,14 @@ function readBootConfig(): StreamConfig {
 }
 
 /**
- * Wrap every Agent-owned keyed Chat row except the assistant renderer in
- * place. A second
- * register with the same `children` table throws because the child slot is
- * already declared, and only the winning entry receives `renderSlot`;
- * swapping `entry.component` keeps the original children, locale, and inject
- * seats. `assistant-step` is replaced below so text and Think use the
- * typewriter reveal. The wrapper owns only the shared layout-growth/follow
- * lifecycle; the Harness keeps each renderer's controls, disclosures, and
- * cards intact.
- * @param ctx - Browser context carrying the slot registry.
- * @returns Restorer that puts the original components back.
+ * 就地包装除 assistant 渲染器之外所有由 Agent 拥有的 keyed Chat 行。
+ * 由于 child slot 已被声明，使用相同 `children` 表再次注册会抛错，
+ * 且只有胜出的 entry 会收到 `renderSlot`；替换 `entry.component`
+ * 可保留原有的 children、locale 和 inject seat。下文会替换 `assistant-step`，
+ * 使文本和 Think 使用打字机式揭示。包装器只负责共享的
+ * layout 增长/follow 生命周期；Harness 保留各渲染器的控件、展开内容和卡片不变。
+ * @param ctx - 携带 slot registry 的浏览器 context。
+ * @returns 用于恢复原始组件的 restorer。
  */
 function wrapAgentChatRows(
   ctx: ClientContext,
@@ -232,9 +220,9 @@ function wrapAgentChatRows(
 }
 
 /**
- * A live settings cell shared by the renderer lifecycle and React views. It
- * starts on the shared defaults and follows the plugin-owned controller once
- * the optional settings services arrive.
+ * 由渲染器生命周期和 React 视图共享的实时 settings cell。
+ * 它从共享默认值开始，并在可选的 settings 服务就绪后
+ * 跟随插件自有的 controller。
  */
 class SettingsCell {
   private readonly listeners = new Set<() => void>()
@@ -242,7 +230,7 @@ class SettingsCell {
   private value: StreamSettings = DEFAULT_STREAM_SETTINGS
   private pending = false
 
-  /** Re-point the cell at the plugin-owned settings controller. */
+  /** 将 cell 重新指向插件自有的 settings controller。 */
   attach(card: SmoothStreamCardController): () => void {
     this.card = card
     this.refresh()
@@ -284,16 +272,16 @@ class SettingsCell {
     for (const listener of this.listeners) listener()
   }
 
-  /** False while an available settings service is resolving its authority. */
+  /** 当可用的 settings 服务正在解析其 authority 时为 false。 */
   takeoverEnabled(): boolean {
     return !this.pending && this.value.enabled
   }
 
   /**
-   * True only once an attached settings service has produced its loaded values.
-   * Until then — and when no settings service is composed at all — `value` is
-   * still the shared client default, so callers that must not let that default
-   * shadow the install-time config have to ask before trusting it.
+   * 仅当已附加的 settings 服务产出其加载值后才为 true。
+   * 在此之前 —— 以及完全没有组合任何 settings 服务时 —— `value`
+   * 仍是共享的 client 默认值，因此那些不能让该默认值遮蔽
+   * install-time config 的调用方必须先询问再信任它。
    */
   ready(): boolean {
     return this.card?.getSnapshot().status === 'ready'
@@ -308,15 +296,13 @@ class SettingsCell {
 }
 
 /**
- * Where the live performance beacon should POST, if anywhere.
+ * 实时性能 beacon 应当 POST 到哪里（若有）。
  *
- * The beacon is a measurement tool: it streams the renderer's own frame
- * budget to a local collector on the same machine, which is how the desktop
- * app can be measured at all — a headless harness cannot reproduce the
- * user's frame budget. It points at the collector this repository ships
- * (`scripts/perf-beacon-collector.mjs`); when that collector is not running
- * the POST simply fails and nothing happens. Set the key to `off` to silence
- * it entirely.
+ * beacon 是度量工具：它把渲染器自身的 frame budget 流式发送到
+ * 同一台机器上的本地 collector，这也正是桌面应用能够被度量的唯一方式 ——
+ * headless harness 无法复现用户的 frame budget。它指向本仓库自带的
+ * collector（`scripts/perf-beacon-collector.mjs`）；当该 collector 未运行时，
+ * POST 只会失败，不会产生任何效果。将 key 设为 `off` 即可完全关闭它。
  */
 function readBeaconUrl(): string | null {
   const fallback = 'http://127.0.0.1:8899/beacon'
@@ -332,23 +318,20 @@ function readBeaconUrl(): string | null {
 }
 
 /**
- * Register the typewriter renderer after the conversation package declares the
- * keyed Chat node seat. A lower priority shadows the built-in assistant row;
- * every other keyed renderer is wrapped in place so Context, commands, Tool
- * cards, retries, and workflow runs share one extensible follow boundary. The
- * Host-bridged configuration
- * selects the render direction, smoothing preset, and glide speed; the
- * plugin-owned settings RPC supplies the live auto-expand preference when the
- * settings surface is composed.
- * @param ctx - Browser context carrying the shared slot registry.
+ * 在 conversation 包声明 keyed Chat node seat 之后注册 typewriter 渲染器。
+ * 较低优先级会遮蔽内置的 assistant 行；其他所有 keyed 渲染器都被就地包装，
+ * 使 Context、命令、Tool 卡片、重试和工作流运行共享同一个可扩展的 follow 边界。
+ * Host 桥接的配置决定渲染方向、平滑 preset 和滑行速度；
+ * 当 settings 界面被组合时，插件自有的 settings RPC 提供实时的自动展开偏好。
+ * @param ctx - 携带共享 slot registry 的浏览器 context。
  */
 export function apply(ctx: ClientContext): void {
   const config = readBootConfig()
   const settings = new SettingsCell()
   ctx.effect(() => debugRuntime.exposeDiagnostics(), 'dsh-smooth-output: background diagnostics access')
-  // Live performance beacon: the renderer reports its own frame budget to a
-  // local collector so the real desktop app can be measured, instead of a
-  // headless harness that cannot reproduce the user's frame budget.
+  // 实时性能 beacon：渲染器向本地 collector 上报自身的 frame budget，
+  // 以便度量真实的桌面应用，而不是使用无法复现用户 frame budget 的
+  // headless harness。
   ctx.effect(() => {
     const url = readBeaconUrl()
     if (url === null) return () => {}
@@ -361,21 +344,18 @@ export function apply(ctx: ClientContext): void {
   )
 
   /**
-   * Whether a feature other than the kernel's own default replaced the
-   * expanded reasoning Body.
+   * 是否有内核自身默认实现之外的 feature 替换了展开的 reasoning Body。
    *
-   * The takeover draws reasoning itself, so it never dispatches
-   * `conversation.chat.reasoning.body` and every contribution there is
-   * silently dropped — dsh 0.2.x's native chain-of-thought translation
-   * included. The kernel registers exactly one default Body the moment the
-   * built-in assistant-step entry declares that child slot, so a second entry
-   * is by definition a replacement; the takeover then hands the expanded body
-   * back to the slot instead of owning it.
+   * takeover 自行绘制 reasoning，因此从不 dispatch
+   * `conversation.chat.reasoning.body`，其中的所有贡献都会被静默丢弃 ——
+   * 包括 dsh 0.2.x 原生的 chain-of-thought 翻译。内核会在内置
+   * assistant-step entry 声明该 child slot 的那一刻注册恰好一个默认 Body，
+   * 因此第二个 entry 按定义就是替换；此时 takeover 会把展开的 body
+   * 交还给该 slot，而不是自己持有。
    *
-   * `entries()` returns one cached array per key between mutations, so its
-   * length is a stable external-store snapshot, and the slot's own
-   * `slots/changed` notification covers a translation plugin that mounts
-   * after this one.
+   * `entries()` 在两次变更之间对每个 key 返回同一个缓存数组，
+   * 因此其长度是稳定的 external-store 快照，而 slot 自身的
+   * `slots/changed` 通知可覆盖在本插件之后挂载的翻译插件。
    */
   const reasoningBodyReplaced = createSlotFact(
     () => ctx.slots.entries('conversation.chat.reasoning.body' as never).length > 1,
@@ -387,32 +367,29 @@ export function apply(ctx: ClientContext): void {
   })
 
   /**
-   * Layered `t` for the assistant renderer.
+   * 为 assistant 渲染器准备的分层 `t`。
    *
-   * The renderer's keys have no single owner: `conversation` owns the
-   * `image.*` family in every Harness version, `chat` (0.1.5+) owns
-   * `message.think`, and three `message.*` keys MOVED from `conversation` to
-   * `chat` between the version this package pins and the current one. Binding
-   * the slot to either namespace alone degrades a real slice of the UI to raw
-   * keys, which is the defect this replaces.
+   * 渲染器的 key 没有单一 owner：在所有 Harness 版本中 `conversation` 拥有
+   * `image.*` 系列，`chat`（0.1.5+）拥有 `message.think`，
+   * 而三个 `message.*` key 在本包锁定的版本与当前版本之间
+   * 从 `conversation` 迁移到了 `chat`。只把 slot 绑定到其中一个命名空间，
+   * 会让 UI 中真实的一部分文案退化成原始 key，这正是此处要修复的缺陷。
    *
-   * The order is deliberate: `conversation` first, so the pinned Harness keeps
-   * resolving the keys it still owns there; then `chat` for what moved or is
-   * new; then this plugin's own namespace for keys no Harness version
-   * provides. A namespace that is not registered returns its key unchanged
-   * (`LocaleRuntime.bind` does not throw), so an older Harness without `chat`
-   * falls straight through.
+   * 顺序是刻意安排的：先 `conversation`，让锁定的 Harness 继续解析
+   * 它仍在该命名空间下拥有的 key；再是 `chat`，用于已迁移或新增的 key；
+   * 最后是本插件自己的命名空间，用于没有任何 Harness 版本提供的 key。
+   * 未注册的命名空间会原样返回其 key（`LocaleRuntime.bind` 不会抛错），
+   * 因此没有 `chat` 的旧版 Harness 会直接穿透。
    *
-   * The reference is built once and held stable: the seat feeds a memoized
-   * renderer, and a fresh identity per render would defeat that memoization.
-   * Until the locale service arrives the seat's own binding stays in use.
+   * 该引用只构建一次并保持稳定：该 seat 供给一个已 memo 化的渲染器，
+   * 每次渲染都生成新引用会破坏该 memo 化。在 locale 服务就绪之前，
+   * 仍使用 seat 自身的绑定。
    */
   let assistantT: AssistantProps['t'] | undefined
 
-  // Locale routing belongs to the renderer lifecycle, not to the optional
-  // Connection-backed settings card. Keeping this injection independent means
-  // a deployment can stream localized replies without Connection, and a
-  // transient disconnect cannot dispose the renderer's fallback dictionary.
+  // locale 路由属于渲染器生命周期，而不属于可选的、由 Connection 支撑的
+  // settings 卡片。保持该注入独立意味着：部署无需 Connection 也能流式渲染本地化回复，
+  // 并且短暂的断连不会释放渲染器的回退字典。
   ctx.inject(['locale'], (localeCtx) => {
     localeCtx.effect(
       () => localeCtx.locale.register(CHAT_NS, { zh: chatZh, en: chatEn }),
@@ -435,14 +412,14 @@ export function apply(ctx: ClientContext): void {
     }
   })
 
-  // The card talks to the plugin-owned loopback RPC, so the core settings
-  // namespace allowlist cannot make it disappear. The stream still applies
-  // with defaults when the optional Settings UI or Connection is absent.
+  // 该卡片通过插件自有的 loopback RPC 通信，因此核心 settings 命名空间
+  // allowlist 无法让它消失。当可选的 Settings UI 或 Connection 缺失时，
+  // 流式渲染仍会以默认值生效。
   ctx.inject(['slots', 'locale', 'connection'], (settingsCtx) => {
     const card = new SmoothStreamCardController(
-      // The shared Context augmentation also carries the Host-side Connection
-      // shape. This browser entry runs after the client provider installs its
-      // handle, so narrow through unknown to its client contract here.
+      // 共享的 Context 增强也携带 Host 侧的 Connection 形状。
+      // 该浏览器入口在 client provider 安装其 handle 之后运行，
+      // 因此这里通过 unknown 收窄到其 client 契约。
       createSmoothStreamSettingsApi(settingsCtx.get('connection') as unknown as ConnectionHandle),
     )
     const detachSettings = settings.attach(card)
@@ -474,18 +451,17 @@ export function apply(ctx: ClientContext): void {
       order: 30,
       locale: SETTINGS_NS,
       inject: () => card.inject(),
-    // Older Harness declares this slot as a list (`id`); newer Harness uses a
-    // keyed slot filtered by the Host settings namespace (`key`); 0.2.x
-    // dropped the slot entirely, so this registration simply stays pending and
-    // the Plugins panel below is the only settings surface — exactly the
-    // 0.1.7+ direction, taken to its end.
+    // 旧版 Harness 将该 slot 声明为列表（`id`）；新版 Harness 使用由 Host
+    // settings 命名空间过滤的 keyed slot（`key`）；0.2.x 完全移除了该 slot，
+    // 因此此注册只会保持 pending，下面的 Plugins 面板成为唯一的 settings 界面 ——
+    // 这正是 0.1.7+ 的方向走到了尽头。
     } as never, SmoothStreamCard))
-    // 0.1.7 moved plugin configuration out of Settings into the sidebar's
-    // Plugins panel. The same controller feeds its component configuration.
-    // On 0.1.5 the bundle slot is absent, leaving registration pending, and
-    // this registration pending and keeps showing the card in Settings. The
-    // registry is narrowed structurally because the pinned 0.1.5 client typings
-    // do not declare that slot at all.
+    // 0.1.7 将插件配置从 Settings 移到了侧边栏的 Plugins 面板。
+    // 同一个 controller 为其组件配置提供数据。
+    // 在 0.1.5 上 bundle slot 不存在，注册会保持 pending，
+    // 而此注册保持 pending，并继续在 Settings 中显示该卡片。
+    // registry 之所以做结构化收窄，是因为锁定的 0.1.5 client typings
+    // 完全没有声明该 slot。
     const pageSlots = settingsCtx.slots as unknown as PluginsPageSlots
     pageSlots.inject('plugins.row.config', () => pageSlots.register({
       name: 'plugins.row.config',
@@ -514,17 +490,17 @@ export function apply(ctx: ClientContext): void {
       settings.getSnapshot,
       settings.getSnapshot,
     )
-    // Stable across renders so the memoized renderer only re-renders when a
-    // fold answer actually changed.
+    // 跨渲染保持稳定，使 memo 化的渲染器仅在 fold 结果真正变化时
+    // 才重新渲染。
     const thinkFold = useMemo(() => ({
       running: preferences.thinkRunning,
       settled: preferences.thinkSettled,
       height: preferences.thinkHeight,
     }), [preferences.thinkRunning, preferences.thinkSettled, preferences.thinkHeight])
-    // The swap preserves the built-in entry's children table, so the kernel
-    // hands this component the same child-seat dispatch the built-in row
-    // consumed. The shadow fallback declares no children and therefore gets
-    // none; there the renderer keeps owning the reasoning body as before.
+    // 该替换保留了内置 entry 的 children 表，因此内核会向此组件传递
+    // 与内置行所消费的相同的 child-seat dispatch。
+    // shadow 回退不声明 children，因此也拿不到；
+    // 在这种情况下，渲染器仍像以前一样自己持有 reasoning body。
     const foreignBodyPresent = useSyncExternalStore(
       reasoningBodyReplaced.subscribe,
       reasoningBodyReplaced.getSnapshot,
@@ -540,27 +516,25 @@ export function apply(ctx: ClientContext): void {
     )
     return createElement(TypewriterAssistantNodeView, {
       ...props,
-      // Kernels from 0.1.7 place one assistant step at two flow parts — the
-      // reasoning member of the Turn's process disclosure and the response
-      // node — and hand the seat a `groupPart` so the renderer paints only its
-      // own blocks. The pinned kernel version does not declare the field on the
-      // seat props, so it is narrowed here and stays undefined on older kernels
-      // (which render each step once and expect every block).
+      // 0.1.7 起的内核会把一个 assistant step 放在两个 flow part 上 ——
+      // Turn 的 process disclosure 中的 reasoning 成员和 response 节点 ——
+      // 并向 seat 传入 `groupPart`，使渲染器只绘制自己的块。
+      // 锁定的内核版本未在 seat props 上声明该字段，
+      // 因此这里做了收窄，在旧版内核上保持 undefined
+      // （旧版内核每个步骤渲染一次，并期望所有块）。
       groupPart: (props as { groupPart?: AssistantStepPart }).groupPart,
-      // Hand the kernel's reasoning Body back to whoever replaced it; without
-      // a replacement the takeover keeps the body and its own translation.
+      // 将内核的 reasoning Body 交还给替换它的那一方；
+      // 若无替换，takeover 保留该 body 及其自身的翻译。
       renderReasoningBody,
-      // Override the seat's single-namespace binding with the layered lookup
-      // described above. Falls back to the seat's own binding only if the
-      // locale service never arrived (renderer then receives the prop it
-      // already had).
+      // 用上文描述的分层查找覆盖 seat 的单命名空间绑定。
+      // 仅在 locale 服务从未到达时回退到 seat 自身的绑定
+      // （此时渲染器收到的是它本来就有的 prop）。
       ...(assistantT === undefined ? {} : { t: assistantT }),
       mode: config.mode,
-      // Loaded settings hold the resolved preset (user layer over the install
-      // config), so they own the prop. Without them — no settings service, a
-      // failed load, or the frames before the first read lands — the shared
-      // client default is NOT an authority on the installed preset; the boot
-      // config is.
+      // 已加载的 settings 持有解析后的 preset（用户层覆盖 install config），
+      // 因此由它们掌管该 prop。没有它们时 —— 没有 settings 服务、
+      // 加载失败，或首次读取落地前的若干帧 —— 共享的 client 默认值
+      // 并非已安装 preset 的权威来源；boot config 才是。
       preset: settings.ready() ? preferences.preset ?? config.preset : config.preset,
       revealCharsPerSec: config.revealCharsPerSec,
       scrollSpeedPxPerSec: config.scrollSpeedPxPerSec,
@@ -577,13 +551,11 @@ export function apply(ctx: ClientContext): void {
     let usedSwap = false
 
     const syncTakeover = (): void => {
-      // The takeover renders assistant text itself, so it needs the kernel's
-      // markdown renderer. Without it the plugin would have to fall back to
-      // plain text — worse than the kernel's own view — so it declines the
-      // slot instead. A kernel whose primitive package renamed its exports
-      // (0.1.7 dropped the size-suffixed icons) still streams through the
-      // kernel renderer, and `primitives-compat` keeps that from being a
-      // crash that silently abdicates this entry.
+      // takeover 自行渲染 assistant 文本，因此需要内核的 markdown 渲染器。
+      // 没有它，插件只能退化为纯文本 —— 比内核自身的视图更差 ——
+      // 因此这里选择放弃该 slot。若内核的 primitive 包重命名了导出
+      // （0.1.7 移除了带尺寸后缀的 icons），仍会通过内核渲染器继续流式渲染，
+      // 而 `primitives-compat` 可避免其变成静默放弃此 entry 的崩溃。
       if (!markdownAvailable) {
         console.warn('[dsh-smooth-stream] markdown primitive unavailable; leaving assistant rendering to the kernel')
         return
@@ -596,19 +568,17 @@ export function apply(ctx: ClientContext): void {
       }
       if (releaseTakeover !== undefined) return
       const unwrap = wrapAgentChatRows(ctx, useControlScroll)
-      // dsh 0.2.x renders every keyed entry of `conversation.chat.node` as
-      // its own seat, so a lower-priority registration no longer shadows the
-      // built-in assistant row — the same assistant step then renders twice
-      // (built-in + takeover), duplicating every reasoning block in the
-      // transcript. Swap the built-in entry's component in place instead,
-      // exactly like the other keyed rows below; this keeps the original
-      // children, locale, and inject seats on every kernel generation. The
-      // shadow registration survives only as a fallback for compositions
-      // that declare no built-in assistant row to swap.
+      // dsh 0.2.x 会把 `conversation.chat.node` 的每个 keyed entry 渲染为
+      // 独立的 seat，因此较低优先级的注册不再遮蔽内置的 assistant 行 ——
+      // 同一个 assistant step 会渲染两次（内置 + takeover），
+      // 导致 transcript 中每个 reasoning 块都重复出现。
+      // 改为就地替换内置 entry 的 component，与下面其他 keyed 行完全一致；
+      // 这样在每个内核世代都能保留原有的 children、locale 和 inject seat。
+      // shadow 注册只作为一种回退保留，用于那些没有可替换内置 assistant 行的组合。
       const builtin = ctx.slots.entries('conversation.chat.node').find(
         entry => entry.options.key === 'assistant-step'
-          // Exclude this plugin's own fallback registration (it carries the
-          // same key) so the candidate is always a kernel-owned row.
+          // 排除本插件自身的回退注册（它带有相同的 key），
+          // 以确保候选者始终是内核拥有的行。
           && entryRegistrant(entry) !== 'dsh-smooth-stream'
           && entry.component !== configured,
       )
@@ -625,25 +595,24 @@ export function apply(ctx: ClientContext): void {
           name: 'conversation.chat.node',
           key: 'assistant-step',
           priority: -100,
-          // `conversation` (not `chat`): it is the namespace the pinned Harness
-          // actually registers, so it is the one whose keys must keep resolving.
-          // The layered `t` handed to the renderer covers what this namespace
-          // does not own. A namespace the composition does not declare would
-          // degrade every `t()` call to its raw key.
+          // `conversation`（而非 `chat`）：它是锁定的 Harness 实际注册的命名空间，
+          // 因此必须保证它的 key 能持续解析。传给渲染器的分层 `t`
+          // 覆盖了该命名空间不拥有的部分。若组合中未声明某命名空间，
+          // 每个 `t()` 调用都会退化成原始 key。
           locale: 'conversation',
           registrant: 'dsh-smooth-stream',
         }, configured)
       }
       releaseTakeover = () => {
-        // Stop observing slot changes before the takeover is removed.
+        // 在移除 takeover 之前停止监听 slot 变更。
         unwrap()
         unshadow()
       }
     }
 
-    // If the shadow fallback was taken because the built-in assistant row
-    // had not registered yet, re-take through the in-place swap as soon as
-    // it appears, so 0.2.x never renders the row twice.
+    // 如果因内置 assistant 行尚未注册而走了 shadow 回退，
+    // 那么一旦它出现就立即通过就地替换重新接管，
+    // 使 0.2.x 永远不会重复渲染该行。
     const offSlotChange = ctx.on('slots/changed', (key: string) => {
       if (key !== 'conversation.chat.node' || usedSwap || releaseTakeover === undefined) return
       if (!ctx.slots.entries('conversation.chat.node').some(entry => entry.options.key === 'assistant-step'

@@ -1,9 +1,9 @@
 /**
- * High-performance append-only stream buffer with code-point cursor addressing.
+ * 高性能的仅追加流式缓冲区，支持按码点寻址光标。
  *
- * Avoids per-frame `[...content].slice().join('')` or repeated full-string allocations.
- * Chunks are stored in an indexed rope array, and code-point to UTF-16 offset maps
- * are updated incrementally per chunk.
+ * 避免逐帧执行 `[...content].slice().join('')` 或重复分配完整字符串。
+ * 分块存放在带索引的 rope 数组中，码点到 UTF-16 偏移的映射
+ * 按块增量更新。
  */
 
 export class StreamBuffer {
@@ -20,7 +20,7 @@ export class StreamBuffer {
   }
 
   /**
-   * Count Unicode code points (perceived characters, UTF-16 surrogate pairs counted as 1).
+   * 统计 Unicode 码点数量（即可感知字符数，UTF-16 代理对按 1 个计）。
    */
   static countCodePoints(str: string): number {
     let count = 0
@@ -38,7 +38,7 @@ export class StreamBuffer {
   }
 
   /**
-   * Convert code-point index into UTF-16 unit offset within a single chunk.
+   * 将码点索引转换为单个 chunk 内的 UTF-16 单元偏移。
    */
   private static codePointToOffset(str: string, targetCp: number): number {
     let cp = 0
@@ -58,7 +58,7 @@ export class StreamBuffer {
   }
 
   /**
-   * Append a new chunk to the buffer.
+   * 向缓冲区追加一个新的 chunk。
    */
   append(chunk: string): void {
     if (chunk.length === 0) return
@@ -71,14 +71,14 @@ export class StreamBuffer {
   }
 
   /**
-   * Total perceived characters (code points) in the buffer.
+   * 缓冲区中的可感知字符总数（码点）。
    */
   get length(): number {
     return this.totalCodePoints
   }
 
   /**
-   * Reset the buffer to empty or to a new baseline string.
+   * 将缓冲区重置为空，或重置为新的基线字符串。
    */
   reset(text = ''): void {
     this.chunks = []
@@ -92,14 +92,14 @@ export class StreamBuffer {
   }
 
   /**
-   * Extract a slice of text between `fromCp` and `toCp` (both in code points).
+   * 提取 `fromCp` 与 `toCp` 之间的文本切片（两者均以码点计）。
    */
   slice(fromCp: number, toCp: number): string {
     const start = Math.max(0, fromCp)
     const end = Math.min(this.totalCodePoints, toCp)
     if (start >= end) return ''
 
-    // Fast path: if requesting the full string
+    // 快速路径：请求的就是完整字符串
     if (start === 0 && end === this.totalCodePoints) {
       return this.toString()
     }
@@ -134,7 +134,7 @@ export class StreamBuffer {
   }
 
   /**
-   * Get the full concatenated string (cached until next append/reset).
+   * 获取拼接后的完整字符串（缓存至下一次 append/reset）。
    */
   toString(): string {
     if (this.fullStringCache === null) {

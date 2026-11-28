@@ -1,45 +1,43 @@
 /**
- * Host-side registration of the plugin-owned settings RPC channel.
+ * 插件自有 settings RPC channel 的 Host 侧注册。
  *
- * The documented path is `connection.rpc.handle()`, and it is tried first: that
- * service owns the channel's trust policy and its physical route. Some shipped
- * kernel generations resolve `webServer` from inside that service through a
- * Context that never injected it, so the call throws
- * (`cannot get property "webServer" without inject`) and the channel is never
- * mounted — the browser then reports the settings card as unreachable.
+ * 文档给出的路径是 `connection.rpc.handle()`，这里优先尝试它：该服务
+ * 掌握 channel 的信任策略及其物理路由。部分已发布的内核版本会在该服务
+ * 内部通过一个从未注入过它的 Context 解析 `webServer`，于是调用抛出
+ * （`cannot get property "webServer" without inject`），channel 永远不会
+ * 被挂载——浏览器随后会把设置卡片报告为不可达。
  *
- * When the service call fails, this module mounts the same absolute channel
- * prefix directly on `webServer`, behind the connection service's own request
- * fence and speaking the documented request/response envelopes. Nothing here
- * weakens the fence: a kernel without `requestRejection` fails closed instead
- * of exposing the channel to whoever can reach the port. The fallback retires
- * on its own the moment the service call works again.
+ * 当服务调用失败时，本模块会把同样的绝对 channel 前缀直接挂到
+ * `webServer` 上，置于 connection 服务自身的请求栅栏之后，并使用文档规定的
+ * 请求/响应信封。这里没有任何地方放松该栅栏：没有
+ * `requestRejection` 的内核会失效关闭，而不是把 channel 暴露给任何
+ * 能访问该端口的人。服务调用恢复后，该回退会自行退场。
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 
-/** Largest request body this channel buffers; settings payloads are tiny. */
+/** 该 channel 缓冲的最大请求体；settings 负载都很小。 */
 const MAX_REQUEST_BYTES = 1 << 20
 
-/** Endpoint segment shape accepted by the Connection router, mirrored here. */
+/** Connection 路由接受的 endpoint 段格式，此处照抄一份。 */
 const ENDPOINT_SEGMENT = /^[A-Za-z0-9_$.-]+$/
 
-/** Envelope discriminator the browser caller sends. */
+/** 浏览器调用方发送的信封判别字段。 */
 const CLIENT_REQUEST = 'client-request'
 
-/** Envelope discriminator the browser caller expects back. */
+/** 浏览器调用方期望收到的信封判别字段。 */
 const SERVER_RESPONSE = 'server-response'
 
-/** One decoded browser request. */
+/** 一个已解码的浏览器请求。 */
 interface RequestEnvelope {
   readonly rpcId: string
   readonly method: string
   readonly payload: unknown
 }
 
-/** The subset of the Host Connection handle this module depends on. */
+/** 本模块依赖的 Host Connection handle 子集。 */
 interface ChannelConnection {
   readonly rpc?: {
     handle?: (
@@ -51,25 +49,25 @@ interface ChannelConnection {
   readonly requestRejection?: (request: unknown) => 401 | 403 | undefined
 }
 
-/** The subset of the Web server service this module depends on. */
+/** 本模块依赖的 Web 服务器服务子集。 */
 interface ChannelWebServer {
   register(route: WebRoute): () => void
 }
 
-/** Body read outcome, kept distinct so the reply can name the real failure. */
+/** 请求体读取结果，保持区分以便回复能指出真实失败原因。 */
 type BodyRead =
   | { readonly kind: 'value'; readonly value: unknown }
   | { readonly kind: 'invalid' }
   | { readonly kind: 'too-large' }
 
 /**
- * Register the settings RPC channel on the most capable path the kernel has.
- * The registration is an effect of `ctx`, so the caller's fiber owns the
- * channel's lifetime on either path.
- * @param ctx - Host context carrying `connection` and, when composed, `webServer`.
- * @param channel - absolute channel prefix, e.g. `/smooth-stream`.
- * @param handler - decoded endpoint handler for every endpoint on the channel.
- * @returns Disposer that withdraws the channel.
+ * 在内核能力最强的路径上注册 settings RPC channel。
+ * 注册是 `ctx` 的一个 effect，因此在任一路径上，channel 的生命周期
+ * 都由调用方的 fiber 持有。
+ * @param ctx - 携带 `connection` 的 Host context，已组合时也携带 `webServer`。
+ * @param channel - 绝对 channel 前缀，例如 `/smooth-stream`。
+ * @param handler - 该 channel 上每个 endpoint 的解码后处理函数。
+ * @returns 撤回该 channel 的 Disposer。
  */
 export function registerSettingsChannel(
   ctx: Context,
@@ -85,9 +83,8 @@ export function registerSettingsChannel(
 }
 
 /**
- * Try the service-owned registration, which is the only path that also carries
- * the kernel's own channel policy.
- * @returns Disposer on success, `undefined` when the kernel cannot mount it.
+ * 尝试服务自有的注册方式，这是唯一同时携带内核自身 channel 策略的路径。
+ * @returns 成功时返回 Disposer；内核无法挂载时返回 `undefined`。
  */
 function tryServiceChannel(
   connection: ChannelConnection | undefined,
@@ -101,8 +98,8 @@ function tryServiceChannel(
     if (typeof release !== 'function') return undefined
     return () => { void (release as () => unknown)() }
   } catch (error) {
-    // A kernel that cannot resolve `webServer` inside the service throws here;
-    // the direct route below keeps the card reachable on that kernel.
+    // 无法在服务内解析 `webServer` 的内核会在此抛出；
+    // 下面的直接路由让卡片在该内核上仍可访问。
     console.warn(
       `[dsh-smooth-stream] connection.rpc.handle() could not mount ${channel}; `
       + 'falling back to a directly registered route',
@@ -113,11 +110,11 @@ function tryServiceChannel(
 }
 
 /**
- * Mount the channel prefix on the Web server.
+ * 把 channel 前缀挂载到 Web 服务器上。
  *
- * The fallback uses the same request fence as the service-owned route.
- * Index token exchange does not authenticate a separately registered route.
- * @throws when the connection fence or the Web server is unavailable.
+ * 该回退使用与服务自有路由相同的请求栅栏。
+ * Index token 交换不会为单独注册的路由做认证。
+ * @throws 当 connection 栅栏或 Web 服务器不可用时抛出。
  */
 function mountDirectRoute(
   ctx: Context,
@@ -152,10 +149,9 @@ function mountDirectRoute(
 }
 
 /**
- * Decode one request envelope, dispatch it, and write the decoded reply.
- * Mirrors the Connection router's own carrier rules: method and endpoint must
- * agree, the body must be JSON, and only endpoint failures are results while
- * transport failures are statuses.
+ * 解码一个请求信封、分发并写回解码后的回复。
+ * 与 Connection 路由自身的载体规则一致：method 与 endpoint 必须
+ * 匹配，body 必须是 JSON；只有 endpoint 失败算结果，传输失败则算状态码。
  */
 async function answer(
   req: Parameters<WebRoute['handler']>[0],
@@ -220,9 +216,9 @@ async function answer(
 }
 
 /**
- * Resolve the channel-relative endpoint for one request path.
- * @returns The endpoint, or `undefined` when the path is outside the channel
- * or carries a segment the Connection router would refuse.
+ * 为一个请求路径解析出相对 channel 的 endpoint。
+ * @returns endpoint；当路径不在 channel 内，或包含 Connection 路由
+ * 会拒绝的段时返回 `undefined`。
  */
 function endpointOf(channel: string, rawUrl: string | undefined): string | undefined {
   const pathname = new URL(rawUrl ?? '/', 'http://dsh.internal').pathname
@@ -236,7 +232,7 @@ function endpointOf(channel: string, rawUrl: string | undefined): string | undef
   return endpoint
 }
 
-/** Structure one decoded request, rejecting anything the caller could not have sent. */
+/** 结构化一个已解码的请求，拒绝任何调用方不可能发出的内容。 */
 function requestEnvelope(value: unknown): RequestEnvelope | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
@@ -245,13 +241,13 @@ function requestEnvelope(value: unknown): RequestEnvelope | undefined {
   return { rpcId: record.rpcId, method: record.method, payload: record.payload }
 }
 
-/** Recover the correlation id of a malformed envelope so the caller can match it. */
+/** 取回格式错误信封中的关联 id，以便调用方匹配。 */
 function rpcIdOf(value: unknown): string {
   const raw = (value as { rpcId?: unknown } | null)?.rpcId
   return typeof raw === 'string' ? raw : 'invalid-request'
 }
 
-/** Write one decoded reply in the envelope the browser caller parses. */
+/** 按浏览器调用方解析的信封格式写回一个已解码的回复。 */
 function write(
   res: Parameters<WebRoute['handler']>[1],
   rpcId: string,
@@ -261,7 +257,7 @@ function write(
   res.end(JSON.stringify({ type: SERVER_RESPONSE, rpcId, result }))
 }
 
-/** Buffer one request body, refusing both malformed JSON and unbounded input. */
+/** 缓冲一个请求体，同时拒绝格式错误的 JSON 与无上限的输入。 */
 async function readBody(req: Parameters<WebRoute['handler']>[0]): Promise<BodyRead> {
   const chunks: Buffer[] = []
   let bytes = 0

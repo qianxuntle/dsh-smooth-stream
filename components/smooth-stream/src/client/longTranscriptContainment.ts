@@ -1,10 +1,10 @@
-/** Keep completed turns out of layout and hit testing when a long chat scrolls. */
+/** 长对话滚动时，让已完成的 turn 不参与 layout 与命中测试。 */
 
 const MIN_TURNS = 12
 const KEEP_LIVE_TURNS = 2
 const FLOW_POLL_MS = 2000
-// Measuring a newly completed turn forces layout through all of its rich
-// content. Keep that work outside the send flight and the first reply frames.
+// 测量刚完成的 turn 会强制遍历其全部富内容进行 layout。
+// 把这项开销排除在发送飞行过程与回复最初几帧之外。
 const ROW_SETTLE_MS = 750
 const EXPAND_MARGIN_PX = 1200
 
@@ -76,8 +76,8 @@ export function installLongTranscriptContainment(): () => void {
     const liveTurns = new Set(turns.slice(-KEEP_LIVE_TURNS))
     const retained = new Set(rows.filter(row => !liveTurns.has(row.getAttribute('data-chat-turn'))))
     const scroller = flow.closest<HTMLElement>('[data-conversation-scroll]')
-    // A few very large replies can cost more than many short turns. Keep the
-    // latest two turns live, but also contain history once it spans five pages.
+    // 少数超大回复的开销可能超过许多短 turn。保持最近两个 turn 处于活跃状态，
+    // 但历史一旦跨越五页，也同样启用 containment。
     const tallHistory = turns.length > KEEP_LIVE_TURNS && scroller !== null
       && scroller.scrollHeight > scroller.clientHeight * 5
     if (turns.length < MIN_TURNS && !tallHistory) retained.clear()
@@ -86,7 +86,7 @@ export function installLongTranscriptContainment(): () => void {
       if (!retained.has(row)) restore(row)
     }
 
-    // Read all sizes before writing styles so activation needs one layout pass.
+    // 先读取所有尺寸再写样式，使启用过程只需一次 layout。
     const incoming = [...retained].filter(row => !styled.has(row))
     const rects = incoming.map(row => row.getBoundingClientRect())
     const port = scroller?.getBoundingClientRect()
@@ -107,9 +107,8 @@ export function installLongTranscriptContainment(): () => void {
       styled.set(row, original)
       row.style.containIntrinsicSize = `auto ${height}px`
       row.style.contentVisibility = 'auto'
-      // Old rich Codex turns still leave tens of thousands of descendant nodes
-      // in the Host's scroll-height layout. Keep their measured row footprint
-      // while they are far away; expand before the reader approaches them.
+      // 旧的富 Codex turn 仍会在 Host 的 scroll-height layout 中留下数万个后代节点。
+      // 在它们远离视口时保留已测量的行占位；在读者靠近前再展开。
       if (nearby !== undefined && rect !== undefined && port !== undefined &&
         (rect.bottom < port.top - EXPAND_MARGIN_PX || rect.top > port.bottom + EXPAND_MARGIN_PX)) {
         collapse(row, original, height)
@@ -133,8 +132,8 @@ export function installLongTranscriptContainment(): () => void {
     rowsRoot = nextRows
     if (flow === null || typeof MutationObserver === 'undefined') return
     const scroller = flow.closest<HTMLElement>('[data-conversation-scroll]')
-    // The Host now puts rows in a display:contents slot. Its children still
-    // have ordinary row boxes and need the same offscreen expansion policy.
+    // Host 现在把行放进 display:contents 槽中。其子元素仍具有普通行盒，
+    // 需要相同的屏幕外展开策略。
     if (scroller !== null && typeof IntersectionObserver !== 'undefined') {
       nearby = new IntersectionObserver(entries => {
         for (const entry of entries) {

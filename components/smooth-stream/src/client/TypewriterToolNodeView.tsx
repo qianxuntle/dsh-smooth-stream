@@ -4,7 +4,7 @@ import { useProgressiveDomText } from './useProgressiveDomText.ts'
 import { hasRecentConversationFollow } from './teleprompterGlide.ts'
 import entranceCss from './AgentRowEntrance.module.css'
 
-/** Props forwarded through a follow wrap; extra kit seats pass through. */
+/** 经由 follow 包裹转发的 props；额外的 kit 座位原样透传。 */
 export type FollowWrapProps = {
   node?: unknown
   renderSlot?: unknown
@@ -28,13 +28,12 @@ function openAgentLocation(node: unknown): boolean {
 }
 
 /**
- * True while a Chat node has an explicitly unfinished lifecycle: an
- * assistant/workflow `status: 'running'` payload, a Tool root that has not
- * settled (`kind` absent), or a model-retry whose current attempt is still
- * `scheduled`. Open-but-otherwise-unknown rows are covered by
- * `isFollowableChatNode` below.
- * @param node - The Chat node's view `node` prop.
- * @returns whether this row should own conversation follow.
+ * 当 Chat 节点具有显式未完成的生命周期时为 true：assistant/workflow 的
+ * `status: 'running'` payload、尚未落定的 Tool 根节点（缺少 `kind`），或当前
+ * 尝试仍为 `scheduled` 的模型重试。已打开但其他状态未知的行由下面的
+ * `isFollowableChatNode` 覆盖。
+ * @param node - Chat 节点视图的 `node` prop。
+ * @returns 该行是否应接管会话跟随。
  */
 export function isGrowingChatNode(node: unknown): boolean {
   if (node === null || typeof node !== 'object' || !('data' in node)) return false
@@ -73,25 +72,25 @@ export function isGrowingChatNode(node: unknown): boolean {
 }
 
 /**
- * True for any Agent-owned Chat row in the currently open turn/step. This is
- * the extensibility boundary: a newly registered Context, Command, Tool, or
- * workflow renderer is followed without adding another kind-specific branch.
+ * 对当前打开的 turn/step 中任何由 Agent 拥有的 Chat 行都为 true。这里是扩展性
+ * 边界：新注册的 Context、Command、Tool 或 workflow 渲染器都能被跟随，无需再加
+ * 一个按类型分支的判断。
  */
 export function isFollowableChatNode(node: unknown): boolean {
   return isGrowingChatNode(node) || openAgentLocation(node)
 }
 
 /**
- * True when a newly mounted Agent-owned row belongs to the current open
- * Turn/Step, or is itself an unresolved growing lifecycle.
- * @param node - The Chat node's view `node` prop.
- * @returns whether its initial height should enter through conversation follow.
+ * 当新挂载的、由 Agent 拥有的行属于当前打开的 Turn/Step，或它自身就是未落定且
+ * 仍在增长的生命周期时为 true。
+ * @param node - Chat 节点视图的 `node` prop。
+ * @returns 其初始高度是否应经由会话跟随入场。
  */
 export function shouldAnimateChatNodeEntrance(node: unknown): boolean {
   return isFollowableChatNode(node)
 }
 
-/** Runtime-only fallback for unknown or terminal rows at the active flow tip. */
+/** 仅运行时使用的回退：用于活动流末端处未知或已收尾的行。 */
 function liveAgentTailMode(root: HTMLElement): 'turn' | 'handoff' | null {
   const port = root.closest<HTMLElement>('[data-conversation-scroll]')
   if (port === null) return null
@@ -113,11 +112,10 @@ function liveAgentTailMode(root: HTMLElement): 'turn' | 'handoff' | null {
 }
 
 /**
- * Wrap a prior Agent Chat renderer so its entrance and later growth share
- * conversation follow. Presentation stays with the wrapped component; kit
- * seats (`renderSlot`, locale, inject) pass through unchanged.
- * @param Inner - The already-registered row component.
- * @returns A follow-hosted row.
+ * 包裹已有的 Agent Chat 渲染器，使其入场与后续增长共享会话跟随。展示仍由被包裹
+ * 的组件负责；kit 座位（`renderSlot`、locale、inject）原样透传。
+ * @param Inner - 已注册的行组件。
+ * @returns 一个由 follow 宿主承载的行。
  */
 export function wrapFollowNodeView(
   Inner: ComponentType<FollowWrapProps>,
@@ -187,10 +185,9 @@ export function wrapFollowNodeView(
       setGrowthPulse(false)
     }, [])
     const onGrowth = useCallback((deltaPx: number) => {
-      // A row with an explicit streaming lifecycle keeps its original owner
-      // through completion. For every other Agent row, a pure layout increase
-      // is enough evidence to glide it; renderer kind and payload shape are
-      // intentionally irrelevant.
+      // 具有显式流式生命周期的行在完成前保持原有归属。对其它所有 Agent 行而言，
+      // 纯粹的 layout 高度增加就足以作为滑动跟随的依据；渲染器类型与 payload 形状
+      // 有意不参与判断。
       if (
         !mountedRef.current
         || !followableRef.current
@@ -221,10 +218,9 @@ export function wrapFollowNodeView(
         entranceExtentRef={growthExtentRef}
         speedCpsRef={speedCpsRef}
         controlScroll={controlScroll}
-        // Generic Agent rows reveal and spring their measured growth, but do
-        // not continuously reserve space for a future Markdown line wrap.
-        // Keeping that assistant-only prediction here creates an idle gap
-        // above TurnStatus and a visible return when a short Tool row settles.
+        // 通用 Agent 行会对测量到的增长做揭示与弹簧动画，但不会为将来的 Markdown
+        // 换行持续预留空间。把这种仅属于 assistant 的预测放在这里，会在 TurnStatus
+        // 上方造成空闲空隙，并在较短的 Tool 行落定时出现可见回退。
         predictive={false}
         hostRef={hostRef}
         className={entranceCss.surface}

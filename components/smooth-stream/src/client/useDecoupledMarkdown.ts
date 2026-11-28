@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 
 /**
- * Detect whether the given markdown text ends inside an unclosed code block (fence).
- * Supports both backtick (```) and tilde (~~~) fences per CommonMark rules.
+ * 判断给定的 markdown 文本是否结束在一个未闭合的代码块（fence）内部。
+ * 按 CommonMark 规则同时支持反引号（```）与波浪号（~~~）两种 fence。
  *
- * Rules:
- * 1. An opening fence begins on a line with 0-3 leading spaces, followed by 3+ backticks or tildes.
- * 2. An opening backtick fence info-string cannot contain backticks.
- * 3. A closing fence must have at least as many characters as the opening fence, matching fence char,
- *    and cannot have non-whitespace content after the fence characters.
- * 4. While inside a code block, all lines belong to the block until a matching closing fence is found.
+ * 规则：
+ * 1. 开启 fence 的行前导空格为 0-3 个，其后是 3 个及以上的反引号或波浪号。
+ * 2. 反引号 fence 的 info-string 不能包含反引号。
+ * 3. 关闭 fence 的字符数不得少于开启 fence，且 fence 字符类型必须一致，
+ *    字符之后不能有非空白内容。
+ * 4. 处于代码块内部时，所有行都属于该块，直到找到匹配的关闭 fence。
  */
 interface FenceState {
   inFence: boolean
@@ -18,9 +18,9 @@ interface FenceState {
 }
 
 /**
- * Apply one logical line (already split at its `\n`) to the fence state.
- * Shared by the one-shot scan and the incremental scanner below so both make
- * exactly the same fence decision.
+ * 将一行逻辑行（已按 `\n` 切分）应用到 fence 状态上。
+ * 一次性扫描与下面的增量扫描共用这段逻辑，以保证两者的 fence 判定
+ * 完全一致。
  */
 function applyFenceLine(state: FenceState, line: string): void {
   let text = line
@@ -81,15 +81,15 @@ export function hasUnclosedCodeFence(text: string): boolean {
 }
 
 /**
- * Cached scan state for a growing text. `consumed` always sits just past a
- * `\n` (or at 0), so resuming never has to reason about a half-consumed line;
- * the still-growing trailing line is re-applied per call from a copy.
+ * 针对不断增长的文本缓存扫描状态。`consumed` 始终停在某个
+ * `\n` 之后（或为 0），因此恢复扫描时无需考虑消费了一半的行；
+ * 仍在增长的最后一行会在每次调用时从副本重新应用。
  */
 interface FenceScan extends FenceState {
-  /** Text this state was derived from; a mismatch means the text was replaced. */
+  /** 该状态所依据的文本；不匹配表示文本已被替换。 */
   source: string
   consumed: number
-  /** A fence marker has been seen in `source`, so the cheap path is over. */
+  /** `source` 中已出现过 fence 标记，快速路径不再适用。 */
   sawMarker: boolean
 }
 
@@ -97,17 +97,16 @@ export function createFenceScan(): FenceScan {
   return { inFence: false, fenceChar: '', fenceLen: 0, source: '', consumed: 0, sawMarker: false }
 }
 
-/** Whether a fence marker starts at or after `from`, looking 2 back for a split append. */
+/** 是否存在从 `from` 或其之后开始的 fence 标记，回看 2 个字符以应对被拆分的追加。 */
 function hasFenceMarkerFrom(text: string, from: number): boolean {
   const start = Math.max(0, from - 2)
   return text.indexOf('```', start) !== -1 || text.indexOf('~~~', start) !== -1
 }
 
 /**
- * `hasUnclosedCodeFence` for a text that only ever grows. The reveal engine
- * re-renders on every frame, and a full scan there costs time proportional to
- * the reply's whole line count on every frame; this walks only the lines that
- * arrived since the previous call.
+ * 只增文本版本的 `hasUnclosedCodeFence`。reveal 引擎每帧都重渲染，
+ * 每帧完整扫描的耗时与回复的总行数成正比；这里只遍历上一次调用之后
+ * 新到达的行。
  */
 export function scanUnclosedFence(scan: FenceScan, text: string): boolean {
   if (!text.startsWith(scan.source)) {
@@ -120,9 +119,9 @@ export function scanUnclosedFence(scan: FenceScan, text: string): boolean {
 
   if (!scan.sawMarker) {
     if (!hasFenceMarkerFrom(text, scan.consumed)) {
-      // No marker anywhere in the text, so no line can open a fence. Advance
-      // to the last line boundary, not to the end: `consumed` must keep
-      // sitting just past a `\n`.
+      // 文本中任何位置都没有标记，因此没有行能开启 fence。前进到
+      // 最后一个行边界而非末尾：`consumed` 必须始终停在某个
+      // `\n` 之后。
       scan.consumed = text.lastIndexOf('\n') + 1
       scan.source = text
       return false
@@ -147,17 +146,17 @@ export function scanUnclosedFence(scan: FenceScan, text: string): boolean {
 }
 
 export interface DecoupledMarkdownOptions {
-  /** Throttle interval in milliseconds during unclosed code blocks. Defaults to 33ms (~30Hz). */
+  /** 未闭合代码块期间的节流间隔（毫秒）。默认 33ms（约 30Hz）。 */
   throttleMs?: number
 }
 
 /**
- * Decouple the smooth 60 FPS animation clock from the heavyweight Markdown AST compilation clock.
+ * 将平滑的 60 FPS 动画时钟与重量级的 Markdown AST 编译解耦。
  *
- * Outside unclosed code blocks (or when settled), Markdown renders 1:1 with `shown`.
- * Inside unclosed code blocks (where host incremental parsing degenerates to O(n) full-text compilation),
- * Markdown re-renders are throttled to ~33ms (30Hz).
- * Upon code block closure or stream end, updates are synchronized immediately without latency.
+ * 在未闭合代码块之外（或流已停止时），Markdown 与 `shown` 一对一渲染。
+ * 在未闭合代码块之内（此时宿主增量解析退化为 O(n) 全文编译），
+ * Markdown 重渲染被节流到约 33ms（30Hz）。
+ * 代码块闭合或流结束时，立即同步更新，不引入延迟。
  */
 export function useDecoupledMarkdown(
   shown: string,
@@ -165,8 +164,8 @@ export function useDecoupledMarkdown(
   options?: DecoupledMarkdownOptions
 ): string {
   const throttleMs = options?.throttleMs ?? 33
-  // Incremental across renders: `shown` only ever grows during a stream, so
-  // only the lines appended since the previous render are walked.
+  // 跨渲染增量处理：流式期间 `shown` 只增不减，因此只遍历
+  // 上一次渲染之后追加的行。
   const fenceScanRef = useRef<FenceScan | null>(null)
   const fenceScan = fenceScanRef.current ?? (fenceScanRef.current = createFenceScan())
   const unclosed = live && scanUnclosedFence(fenceScan, shown)
@@ -178,9 +177,9 @@ export function useDecoupledMarkdown(
   const wasUnclosedRef = useRef(false)
 
   useEffect(() => {
-    // If not in unclosed code block (plain text, tables, closed fences, settled):
-    // clear pending timers and reset the fence tracker.
-    // Crucially: DO NOT call setState here, avoiding double renders and 1-frame lag!
+    // 如果不在未闭合代码块中（纯文本、表格、已闭合的 fence、流已停止）：
+    // 清除待执行的定时器并重置 fence 追踪器。
+    // 关键：此处绝不调用 setState，以避免双重渲染和 1 帧延迟！
     if (!unclosed) {
       wasUnclosedRef.current = false
       if (timerRef.current !== null) {
@@ -192,7 +191,7 @@ export function useDecoupledMarkdown(
 
     const now = performance.now()
 
-    // Rising edge: just entered unclosed code block
+    // 上升沿：刚刚进入未闭合代码块
     if (!wasUnclosedRef.current) {
       wasUnclosedRef.current = true
       lastCommitTimeRef.current = now
@@ -200,7 +199,7 @@ export function useDecoupledMarkdown(
       return
     }
 
-    // Inside unclosed code block: apply intelligent throttle
+    // 处于未闭合代码块内：应用智能节流
     const elapsed = now - lastCommitTimeRef.current
     if (elapsed >= throttleMs) {
       if (timerRef.current !== null) {
@@ -228,13 +227,13 @@ export function useDecoupledMarkdown(
     }
   }, [])
 
-  // Outside unclosed code blocks (or when settled), return `shown` directly.
-  // 100% synchronous, zero 1-frame lag, zero double-renders, zero scheduling jitter!
+  // 在未闭合代码块之外（或流已停止时），直接返回 `shown`。
+  // 完全同步，零 1 帧延迟、零双重渲染、零调度抖动！
   if (!unclosed) {
     return shown
   }
 
-  // When unclosed, if this is the opening frame of the fence, show it immediately.
+  // 未闭合时，如果这是 fence 的开启帧，则立即显示。
   if (!wasUnclosedRef.current) {
     return shown
   }

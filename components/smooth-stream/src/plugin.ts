@@ -26,18 +26,16 @@ import {
   type StreamSettings,
 } from './settings.ts'
 
-/** Display name shown by the Host loader while the plugin is mounted. */
+/** 插件挂载期间由 Host loader 显示的显示名。 */
 export const name = 'dsh-smooth-output'
 
 /**
- * Plugin configuration accepted from the overlay's `config` section. Cordis
- * validates the value against this schema at load and fills omitted fields
- * from the shared defaults, so an invalid value fails the load loudly.
+ * 从覆盖层的 `config` 段接受的插件配置。Cordis 在加载时会用此 schema 校验该值，
+ * 并用共享默认值填充缺省字段，因此非法值会让加载显式失败。
  *
- * User-owned preferences ride the same flat entry config: kernels through
- * `0.1.6` mirror them into a registered namespace, while `0.1.7` and later
- * project them from this entry into the profile-patch form. Declaring them
- * flat — not nested — is what the projection seam accepts.
+ * 用户自有的偏好项走同一份扁平入口配置：`0.1.6` 及更早的内核会把它们镜像到已注册
+ * 的命名空间，而 `0.1.7` 及更高版本会从该入口把它们投影为 profile-patch 形式。
+ * 声明为扁平（而非嵌套）正是投影接缝所接受的形式。
  */
 export interface Config extends StreamConfig, Partial<Omit<StreamSettings, 'preset' | 'controlScroll'>> {}
 
@@ -55,26 +53,24 @@ export const Config: Schema<Config> = Schema.object({
     .min(1)
     .max(2000)
     .default(DEFAULT_STREAM_CONFIG.maxScrollSpeedPxPerSec),
-  // User-owned fields for the projection seam, declared flat and volatile. The
-  // plugin's own bundle patch ships no value for them on purpose: an absent key
-  // is what keeps "the user never chose" apart from "the user chose".
+  // 供投影接缝使用的用户自有字段，以扁平且 volatile 的形式声明。插件自身的
+  // bundle patch 有意不为它们写入任何值：键缺失才能把“用户从未选择”与
+  // “用户已选择”区分开。
   ...streamSettingsFields,
 })
 
 /**
- * Schema of the user-owned settings section as registered with a legacy
- * settings *registry*. Shared with {@link Config}'s flat fields so the two
- * seams never drift.
+ * 用户自有设置段的 schema，以旧版设置 *registry* 的形式注册。它与 {@link Config}
+ * 的扁平字段共享，使两个接缝不会产生偏差。
  */
 export const StreamSettingsSchema: Schema<StreamSettings> = streamSettingsSchema
 
 /**
- * Host half: log the resolved configuration and bridge it to the browser
- * half. The web boot graph carries no per-entry config, so the validated
- * value is injected into every served index response as a boot global the
- * client entry reads at apply time.
- * @param ctx - Host context carrying the web server service when composed.
- * @param config - Schema-validated configuration with defaults filled.
+ * Host 侧：打印解析后的配置，并把它桥接到浏览器侧。Web boot 图不携带任何按入口
+ * 区分的配置，因此校验后的值会作为 boot 全局变量注入每个受服务的 index 响应中，
+ * 由 client 入口在 apply 时读取。
+ * @param ctx - 组合时携带 web server 服务的 Host context。
+ * @param config - 已通过 schema 校验并填充默认值的配置。
  */
 export function apply(ctx: Context, config: Config): void {
   console.log(
@@ -88,11 +84,9 @@ export function apply(ctx: Context, config: Config): void {
       'dsh-smooth-stream: boot config bridge',
     )
   })
-  // The core settings RPC deliberately filters third-party namespaces. Keep
-  // the seam's own durable layer as the authority, but expose this one schema
-  // through the plugin's own loopback-only connection channel instead. The
-  // bridge adapts both seam generations: the `0.1.7` projection has no
-  // `register()`, and calling it there used to abort this whole apply.
+  // 核心 settings RPC 会刻意过滤第三方命名空间。保留接缝自身的持久层作为权威，
+  // 但改为通过插件自己的仅回环连接通道暴露这一个 schema。该 bridge 兼容两代接缝：
+  // `0.1.7` 的投影没有 `register()`，在那里调用它曾导致整个 apply 中断。
   ctx.inject(['settings'], (settingsCtx) => {
     const scope = createStreamSettingsScope(settingsCtx, config)
     const mountChannel = (channelCtx: Context): void => {
@@ -262,9 +256,8 @@ export function apply(ctx: Context, config: Config): void {
               ...(hasDebug ? { debugEnabled: next.debugEnabled, debugTuning: next.debugTuning } : {}),
             })
           } catch (cause) {
-            // The seam's refusal text is the only signal a user can act on
-            // (read-only profile, unknown entry, stale revision), so it is
-            // carried through instead of a generic failure line.
+            // 接缝返回的拒绝信息是用户唯一能据此采取行动的信号（profile 只读、
+            // 入口未知、版本过期），因此原样透传，而不是替换成泛化的失败描述。
             return {
               ok: false,
               error: {
@@ -348,8 +341,8 @@ export function apply(ctx: Context, config: Config): void {
     if (typeof (settingsCtx.settings as { register?: unknown }).register === 'function') {
       settingsCtx.inject(['connection'], mountChannel)
     } else {
-      // Both services are used by the channel. Current Harness enforces
-      // Cordis injection declarations even when the services already exist.
+      // 该通道同时使用这两个服务。即使服务已存在，当前 Harness 也会强制检查
+      // Cordis 注入声明。
       settingsCtx.inject(['connection', 'webServer'], mountChannel)
     }
   })

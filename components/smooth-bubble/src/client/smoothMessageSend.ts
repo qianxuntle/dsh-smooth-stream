@@ -9,22 +9,21 @@ import { sendMessageSurface } from './sendMessageSurface.ts'
 import { createComposerEntrance } from './composerEntrance.ts'
 
 /**
- * Send the composed message out of the input box and into its bubble.
- * The capsule starts as the composer's text area — the box the message was typed
- * into, not the whole panel — and ends as the sent bubble, so its visible width,
- * height, and position share one animation. The right edge crosses only the few
- * pixels between composer and bubble, while the left edge follows the demo's arc
- * across the row. A viewport overlay keeps its paint out of transcript layout.
+ * 将编辑好的消息从输入框送出，飞入它的 bubble。
+ * 胶囊以 composer 的文本区域为起点——即消息被输入的那个输入框，而非整个面板——
+ * 以已发送的 bubble 为终点，因此它的可见宽度、高度和位置共用同一条动画。右边缘只
+ * 跨越 composer 与 bubble 之间的几个像素，左边缘则沿演示中的弧线横穿整行。
+ * 一层 viewport overlay 让它的绘制不进入 transcript 的 layout。
  */
 
 const FRAME_SAMPLES = 64
 const ECHO_TTL_MS = 5000
 const HANDOFF_GRACE_MS = 160
 const ROW_SELECTOR = '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-submission-echo], [data-pending-steering]'
-// How much of the message the flying text carries. The bubble shows all of it,
-// so a cap that is much shorter than a real message is visible at handoff;
-// line breaking is cheap next to the send
-// commit this runs on, so the cap only has to bound a pathological paste.
+// 飞行文本携带多少消息内容。bubble 会完整显示全部内容，
+// 因此上限若明显短于真实消息，在交接时就会暴露；
+// 相比这段流程所在的发送 commit，断行开销很低，
+// 所以这个上限只需兜住病态的超长粘贴。
 const TEXT_LIMIT = 4096
 
 export interface SmoothMessageSendOptions {
@@ -87,10 +86,10 @@ function sanitizeVisual(ghost: HTMLElement): void {
   }
 }
 
-/** Copy only the paint that would otherwise disappear outside the Host row. */
+/** 只复制那些否则会在 Host 行之外消失的 paint。 */
 function visualBubble(source: HTMLElement, width: number, height: number): HTMLElement {
-  // The funnel is only the painted surface. Cloning rich message content here
-  // would block the send commit on a long prompt before animation can start.
+  // funnel 只是被绘制的表面。在此克隆富消息内容
+  // 会让长提示词上的发送 commit 阻塞，动画还没开始就被拖住。
   const ghost = source.cloneNode(false) as HTMLElement
   sanitizeVisual(ghost)
   ghost.setAttribute('data-smooth-funnel-visual', '')
@@ -117,12 +116,12 @@ function visualBubble(source: HTMLElement, width: number, height: number): HTMLE
   style.zIndex = '1000'
   style.transformOrigin = 'right center'
   style.padding = '0'
-  // This absolutely positioned visual must not invalidate the transcript's
-  // layout when its animated box changes size.
+  // 这个绝对定位的视觉元素，在动画盒尺寸变化时
+  // 不得使 transcript 的 layout 失效。
   style.contain = 'layout paint'
   style.willChange = 'transform, clip-path'
-  // The animated clip supplies the visible radius; the fixed paint box must
-  // not add another corner at its own (usually larger) dimensions.
+  // 动画裁剪提供可见的圆角；固定的 paint 盒不得
+  // 以自身（通常更大）的尺寸再添加一个圆角。
   style.borderRadius = '0'
   style.opacity = '1'
   style.visibility = 'visible'
@@ -132,9 +131,9 @@ function visualBubble(source: HTMLElement, width: number, height: number): HTMLE
 }
 
 /**
- * The text half of the capsule. It lives inside the painted bubble so Host
- * themes and Chromium's automatic darkening paint its text against the same
- * background. The text starts at the capsule's visible left edge by layout.
+ * 胶囊的文本部分。它位于被绘制的 bubble 内部，因此 Host 主题与
+ * Chromium 的自动暗化会把它的文本绘制在同一背景之上。文本按 layout
+ * 从胶囊的可见左边缘开始。
  */
 function visualLabel(source: HTMLElement): HTMLElement {
   const label = document.createElement('div')
@@ -164,19 +163,17 @@ function visualLabel(source: HTMLElement): HTMLElement {
 }
 
 /**
- * Lay the flying text out in the box it is landing in.
+ * 让飞行中的文本按它将要落位的盒子排布。
  *
- * The capsule hands the text to the native bubble at the end of the flight, so the
- * line breaks the user watches on the way in have to be the ones the bubble ends
- * up with. Measuring against the composer instead — or, as this used to, pinning
- * `white-space: pre` so it could not wrap at all — sent a long message down the
- * whole flight as one 2000px line that only folded into the bubble's real lines
- * while it was already fading out, which read as the text snapping into place
- * only at the very end.
+ * 胶囊在飞行结束时把文本交给原生 bubble，因此用户在飞入过程中看到的
+ * 断行必须与 bubble 最终的断行一致。改为按 composer 测量——或者像这里
+ * 以前那样固定 `white-space: pre` 使其完全无法折行——会让长消息以一条
+ * 2000px 的单行走完整个飞行，只在已经开始淡出时才折成 bubble 的真实行，
+ * 读起来就像文本直到最后一刻才突然归位。
  *
- * The bubble's padding, border and wrapping rules are copied so the breaks match
- * it exactly. The text is anchored at the top-left of that box, which is where
- * the capsule's visible box arrives, so the bubble takes over without a move.
+ * 这里复制 bubble 的 padding、border 和换行规则，使断行与之完全一致。
+ * 文本锚定在该盒的左上角，也正是胶囊可见盒到达的位置，因此 bubble
+ * 接管时无需移动。
  */
 function layoutText(label: HTMLElement, width: number, paint: CSSStyleDeclaration): void {
   const text = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')
@@ -185,15 +182,15 @@ function layoutText(label: HTMLElement, width: number, paint: CSSStyleDeclaratio
   style.width = `${width}px`
   style.boxSizing = 'border-box'
   style.padding = paint.padding === '' ? '0' : paint.padding
-  // Kept for its space only: the ghost already paints the bubble's border, and a
-  // border without a style draws nothing.
+  // 仅为保留空间：ghost 已经绘制了 bubble 的边框，
+  // 而没有样式的边框不会绘制任何内容。
   style.borderWidth = paint.borderWidth
   style.whiteSpace = paint.whiteSpace
   style.wordBreak = paint.wordBreak
   style.overflowWrap = paint.overflowWrap
 }
 
-/** Round visible dimensions the same way as the demo's capsule. */
+/** 按演示中胶囊的方式对可见尺寸取整。 */
 function rounded(value: number): number {
   return Math.round(Math.max(0, value) * 100) / 100
 }
@@ -212,7 +209,7 @@ function topLeftRadius(element: HTMLElement, width: number, height: number): num
 
 
 
-/** The fixed overlay and browser client rects share viewport coordinates. */
+/** 固定 overlay 与浏览器 client rect 共用 viewport 坐标。 */
 function inViewport(rect: DOMRectReadOnly): FlightBox {
   return {
     left: rect.left, right: rect.right, top: rect.top,
@@ -243,9 +240,9 @@ function flightFrames(
 }
 
 /**
- * One opaque visual, one Animation, one clock. Text is laid out at the final
- * bubble width once; it travels inside the visual without a separate effect.
- * Native bubbles keep their layout but stay hidden until this flight finishes.
+ * 一个不透明视觉元素、一个 Animation、一个时钟。文本只按最终的
+ * bubble 宽度排布一次；它随视觉元素一起飞行，没有独立的特效。
+ * 原生 bubble 保持自己的 layout，但一直隐藏到这次飞行结束。
  */
 function startMotion(
   bubble: HTMLElement,
@@ -310,7 +307,7 @@ function startMotion(
   ghost.append(label)
   layer.append(ghost)
   const frames = flightFrames(sampleAt, radiusAt, bounds)
-  // Give the visual its first shape before the browser starts the timeline.
+  // 在浏览器启动时间线之前，先给视觉元素赋予初始形状。
   Object.assign(ghost.style, {
     transform: frames[0]!.transform,
     clipPath: frames[0]!.clipPath,
@@ -337,8 +334,8 @@ function startMotion(
   }
   const hideMessage = (target: HTMLElement): void => {
     hide(target)
-    // Visibility preserves the clock/action row's native height throughout the
-    // flight. It must not appear early at an uncompensated scroll position.
+    // visibility 在整段飞行中都保留 clock/action 行的原生高度。
+    // 它不得在滚动位置未补偿时提前出现。
     for (const chrome of sendMessageSurface(target).chrome) hide(chrome)
   }
   hideMessage(bubble)
@@ -356,7 +353,7 @@ function startMotion(
       const finished = started && Number(animation.currentTime ?? 0) >= duration
       if (finished) transcript?.finish(sendMessageSurface(currentBubble).surface)
       else transcript?.stop()
-      // Reveal and remove in one JS task, with no opacity animation or gap.
+      // 在同一个 JS task 内显示并移除，没有 opacity 动画，也没有空档。
       for (const [target, previous] of hidden) {
         if (previous.value === '') target.style.removeProperty('visibility')
         else target.style.setProperty('visibility', previous.value, previous.priority)
@@ -397,18 +394,18 @@ function startMotion(
       && Math.abs(settledScroll.top - scrollBox.top) <= 0.1 && settledScroll.height === scrollBox.height
     settledBox = destination
     settledScroll = scrollBox
-    // Host input folds change the actual layout, not just scrollTop. Wait for
-    // their final commit and two matching projected boxes before departure.
+    // Host 输入折叠改变的是实际 layout，而不只是 scrollTop。起飞前
+    // 要等它们最终 commit，并等两次投影盒一致。
     const foldingSelector = '[data-input-fold], [data-chat-motion="collapse"], [data-chat-motion="reveal"]'
     const folding = root.matches(foldingSelector) || root.querySelector(foldingSelector) !== null
     if (!stable || folding) { observeGeometry?.(start, false); motion.prepareLanding(); return }
-    // A local echo is not the authoritative Factory seat. Keep the SAME
-    // visual at the captured input box until its Host message/pending steering
-    // replacement is available, even when acknowledgement spans two commits.
+    // 本地 echo 不是权威的 Factory 座位。即使确认跨越两个 commit，
+    // 也要把同一个视觉元素保持在捕获时的输入框处，直到 Host 的
+    // 消息/pending steering 替换就绪。
     if (currentBubble.closest('[data-submission-echo]') !== null) { observeGeometry?.(start, false); return }
-    // Commit the ACTUAL settled viewport position, not a guessed future floor.
-    // The transcript releases its preparation-only prediction before the clock
-    // starts, so native reveal needs no position adjustment after this curve.
+    // 提交真正稳定后的 viewport 位置，而不是猜测的未来落点。
+    // transcript 会在时钟启动前释放仅用于准备的预测，
+    // 因此这条曲线之后原生显现无需再做位置修正。
     transcript?.refresh(true)
     landing = destination
     sampleAt = createSendFlight(inViewport(origin), landing, origin.width)
@@ -432,16 +429,16 @@ function startMotion(
     if (clock !== null) animation.startTime = clock
     transcript?.playAlongside(animation)
   }
-  // Preparing the final seat is visible as a stationary input-sized capsule,
-  // never as a provisional right-aligned destination or an extra fly-out.
+  // 准备最终落位时，呈现为一个静止的、输入框大小的胶囊，
+  // 绝不会是临时的右对齐目标位置或额外的一段飞出。
   document.documentElement.append(layer)
   transcript?.hold()
   settleTimer = setTimeout(() => motion.stop(), ECHO_TTL_MS)
   motion.prepareLanding()
   animation.addEventListener('finish', () => {
     if (!active || !started || Number(animation.currentTime ?? 0) < duration - 0.5) return
-    // The complete curve and its deadline are fixed at departure. There is no
-    // finish-time geometry read, destination correction, or settling tail.
+    // 完整曲线及其截止时间在起飞时即已固定。结束时没有
+    // 几何读取、目标修正或收尾段。
     motion.stop()
   })
   animation.addEventListener('cancel', () => motion.stop(), { once: true })
@@ -517,8 +514,8 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     }
     clearHandoff(motion)
     if (allowed()) {
-      // Hide the replacement before paint, but defer its layout read until the
-      // frame boundary. Several Host commits can then share one measurement.
+      // 在 paint 之前隐藏替换元素，但把它的 layout 读取推迟到
+      // 帧边界。这样多次 Host commit 可以共用一次测量。
       motion.adopt(bubble)
       motion.prepareLanding()
       const row = bubble.closest<HTMLElement>(ROW_SELECTOR)
@@ -591,8 +588,8 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     }
     for (const row of rows) {
       if (!row.isConnected) continue
-      // Completed rows can gain tool/attachment children. They cannot start a
-      // new flight, so do not rescan their rich content for a painted bubble.
+      // 已完成的行可能新增 tool/attachment 子元素。它们无法开启新的
+      // 飞行，因此无需为寻找被绘制的 bubble 重新扫描其富内容。
       const previousMotion = rowMotions.get(row)
       if (seenRows.has(row) && !motions.has(previousMotion!) && !previousMotion?.retainingLanding) continue
       const flow = row.closest<HTMLElement>('[data-chat-flow]')
@@ -665,8 +662,8 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         if (existingMotions.has(motion) && [...changedFlows].some(flow =>
           flow.contains(motion.flow) || motion.flow.contains(flow))) motion.prepareLanding()
       } else if (!handoffTimers.has(motion)) {
-        // Echo removal and durable insertion may arrive in separate commits.
-        // Keep the same visual briefly so that the insertion can adopt it.
+        // echo 的移除与持久插入可能落在不同的 commit 中。
+        // 短暂保留同一个视觉元素，让插入操作能够接管它。
         handoffTimers.set(motion, setTimeout(() => {
           handoffTimers.delete(motion)
           if (!motion.target.isConnected) motion.stop()

@@ -1,55 +1,50 @@
-/** Locale bundles for the smooth-stream plugin configuration card. */
+/** smooth-stream 插件配置卡片的 locale 包。 */
 
-/** Dictionary namespace owned by this plugin's settings card. */
+/** 本插件设置卡片所拥有的字典命名空间。 */
 export const NS = 'settings.smoothStream'
 
 /**
- * Namespace owning the conversation keys THIS PLUGIN must be able to render
- * but the Harness does not always provide.
+ * 拥有本插件必须能渲染、但 Harness 不总是提供的会话键的命名空间。
  *
- * The plugin consumes keys from two Harness namespaces, and which one owns a
- * given key is not stable across Harness versions:
+ * 插件从两个 Harness 命名空间消费键，而某个键归哪个命名空间所有，在不同 Harness
+ * 版本间并不稳定：
  *
- * - `conversation` (`dsh-client-ui-conversation`) owns the `image.*` family in
- *   every version, and also owned `message.stopped`, `message.unknownBlock`
- *   and `json.truncated` before those moved to `chat`.
- * - `chat` (`dsh-client-ui-chat`, present from 0.1.5 on) owns `message.think`
- *   and now owns the three keys above. It does not exist at all in rc.6, the
- *   version this package still pins in devDependencies.
+ * - `conversation`（`dsh-client-ui-conversation`）在所有版本中都拥有 `image.*`
+ *   系列，并且在 `message.stopped`、`message.unknownBlock` 和 `json.truncated`
+ *   迁移到 `chat` 之前也拥有它们。
+ * - `chat`（`dsh-client-ui-chat`，0.1.5 起存在）拥有 `message.think`，现在也拥有
+ *   上述三个键。它在 rc.6 中完全不存在，而本包在 devDependencies 中仍锁定该版本。
  *
- * Neither namespace alone can serve every key this plugin renders, so
- * `index.ts` layers them. This plugin-owned namespace is the final layer; it
- * exists because a plugin may NOT register into `chat` or `conversation` —
- * `LocaleRuntime.register` throws when the (namespace, locale) pair already
- * has an owner, and the Harness owns both.
+ * 单独任何一个命名空间都无法提供本插件渲染的所有键，因此 `index.ts` 会将它们分层。
+ * 这个由插件拥有的命名空间是最后一层；它之所以存在，是因为插件不得注册到 `chat`
+ * 或 `conversation` —— 当 (namespace, locale) 对已有归属者时，
+ * `LocaleRuntime.register` 会抛错，而这两个命名空间都由 Harness 拥有。
  */
 export const CHAT_NS = 'smoothStream.chat'
 
 /**
- * Keys the plugin resolves through {@link CHAT_NS}. Only keys with no
- * dependable Harness owner belong here; anything the Harness already provides
- * must keep coming from the Harness so a language pack can override it.
+ * 插件通过 {@link CHAT_NS} 解析的键。只有没有可靠 Harness 归属的键才应放在这里；
+ * Harness 已提供的内容必须继续来自 Harness，以便语言包可以覆盖它。
  */
 export type SmoothStreamChatKey = 'message.think' | 'message.original' | 'image.serviceUnavailable'
 
-/** English fallback for {@link SmoothStreamChatKey}. */
+/** {@link SmoothStreamChatKey} 的英文回退。 */
 export const chatEn: Record<SmoothStreamChatKey, string> = {
   'message.think': 'Think',
   'message.original': 'Original',
-  // Removed from the Harness dictionaries in 0.1.5 (rc.6 had it under
-  // `conversation`), and the plugin interpolates it into a thrown Error, so
-  // the raw key must never reach a reader.
+  // 0.1.5 中已从 Harness 字典移除（rc.6 中它位于 `conversation` 下），而插件会把
+  // 它插值进抛出的 Error，因此原始键绝不能出现在读者面前。
   'image.serviceUnavailable': 'Image service unavailable',
 }
 
-/** Simplified Chinese fallback for {@link SmoothStreamChatKey}. */
+/** {@link SmoothStreamChatKey} 的简体中文回退。 */
 export const chatZh: Record<SmoothStreamChatKey, string> = {
   'message.think': '思考',
   'message.original': '原文',
   'image.serviceUnavailable': '图片服务不可用',
 }
 
-/** Locale keys the card renders. */
+/** 卡片渲染的 locale 键。 */
 export type SmoothStreamLocaleKey =
   | 'title' | 'description'
   | 'enabled' | 'enabledHint'
@@ -93,7 +88,7 @@ export type SmoothStreamLocaleKey =
   | 'update' | 'updating' | 'restartRequired' | 'updateFailed'
   | 'save' | 'saving' | 'discard' | 'unsaved' | 'saveFailed'
 
-/** English copy. */
+/** 英文字案。 */
 export const en: Record<SmoothStreamLocaleKey, string> = {
   title: 'Smooth output',
   description: 'How replies are revealed while they stream.',
@@ -214,7 +209,7 @@ export const en: Record<SmoothStreamLocaleKey, string> = {
   saveFailed: 'The deployment did not accept these values; they were left for you to correct.',
 }
 
-/** Simplified Chinese copy. */
+/** 简体中文字案。 */
 export const zh: Record<SmoothStreamLocaleKey, string> = {
   title: '平滑输出',
   description: '回复在流式输出时如何逐字展现。',

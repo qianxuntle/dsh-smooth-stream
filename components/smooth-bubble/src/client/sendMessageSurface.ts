@@ -1,6 +1,6 @@
 const ROW_SELECTOR = '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-submission-echo], [data-pending-steering]'
 
-/** Keep the native clock/actions with their own message, across Host wrappers. */
+/** 让原生 clock/actions 与其所属消息保持在一起，即便跨越 Host 包装层。 */
 export function sendMessageSurface(bubble: HTMLElement): { surface: HTMLElement; chrome: HTMLElement[] } {
   const row = bubble.closest<HTMLElement>(ROW_SELECTOR)
   if (row === null || row === bubble) return { surface: bubble, chrome: [] }

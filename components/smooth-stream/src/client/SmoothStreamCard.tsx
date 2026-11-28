@@ -1,17 +1,15 @@
 /**
- * The smooth-stream plugin configuration card. Preferences are staged until the
- * user saves — the same shape as the Host-shipped cards, hand-drawn because the
- * Host cards' chrome is not exported for reuse.
+ * smooth-stream 插件配置卡片。偏好在用户保存之前会暂存 —— 与 Host 自带的
+ * 卡片形态一致；之所以手写，是因为 Host 卡片的界面外壳没有导出复用。
  *
- * Two faces, one implementation:
+ * 两种形态，一套实现：
  *
- * - `card` (default) is the 0.1.5 shape: a collapsible card in Settings →
- *   Plugins → Plugin configuration, registered on `settings.plugin.item`.
- * - `page` is the 0.1.7 shape: the same rows as the whole body of the sidebar
- *   Plugins page's entry, registered on `plugins.item`. That page host already
- *   draws the title, icon and breadcrumb, so the card's own header and collapse
- *   control are dropped and the rows start expanded — the switches are never a
- *   second click away from the entry that opens them.
+ * - `card`（默认）是 0.1.5 的形态：设置 → 插件 → 插件配置 中的可折叠卡片，
+ *   注册在 `settings.plugin.item` 上。
+ * - `page` 是 0.1.7 的形态：同样的各行构成侧边栏插件页条目的整个主体，
+ *   注册在 `plugins.item` 上。该页面宿主已经绘制标题、图标和面包屑，
+ *   因此卡片自身的头部与折叠控件被去掉，各行默认展开 —— 开关永远不会
+ *   距离打开它们的条目多出一次点击。
  */
 
 import { useState } from 'react'
@@ -22,20 +20,20 @@ import type { SmoothStreamLocaleKey } from './locales.ts'
 import type { SmoothStreamCardFace } from './smooth-stream-card-controller.ts'
 import css from './SmoothStreamCard.module.css'
 
-/** Props the renderer binds for the smooth-stream card. */
+/** 渲染器为 smooth-stream 卡片绑定的 props。 */
 export type SmoothStreamCardProps =
   PropsRuntime<'settings.plugin.item'>
   & PropsLocale<'settings.smoothStream'>
   & InjectFace<SmoothStreamCardFace>
   & {
     /**
-     * Which face to draw: the collapsible card (default) or the sidebar Plugins
-     * page's body, which arrives on the `plugins.item` slot's `view: 'page'`.
+     * 绘制哪种形态：可折叠卡片（默认），或侧边栏插件页的主体 —— 后者通过
+     * `plugins.item` 插槽的 `view: 'page'` 传入。
      */
     variant?: 'card' | 'page'
   }
 
-/** One fold setting: a labelled radio pair plus its hint line. */
+/** 一项折叠设置：一组带标签的单选按钮及其提示行。 */
 function FoldRow<Value extends string>(props: {
   t: SmoothStreamCardProps['t']
   label: SmoothStreamLocaleKey
@@ -71,10 +69,10 @@ function FoldRow<Value extends string>(props: {
   )
 }
 
-/** Render the smooth-stream card independently of the core settings namespace allowlist. */
+/** 独立于核心设置命名空间白名单渲染 smooth-stream 卡片。 */
 export function SmoothStreamCard(props: SmoothStreamCardProps) {
   const { t } = props
-  // The page face has no header to open the card with, so it starts expanded.
+  // page 形态没有用于打开卡片的头部，因此默认展开。
   const pageMode = props.variant === 'page'
   const [open, setOpen] = useState(pageMode)
   const state = props.useSmoothStreamCard(snapshot => snapshot)
@@ -156,10 +154,10 @@ export function SmoothStreamCard(props: SmoothStreamCardProps) {
                   </span>
                   <span className={css.hint}>{t('logarithmicFadeHint')}</span>
                 </label>
-                {/* Motion preference is a radio group, so this row is a div:
-                    nesting the choice labels inside a field <label> would be
-                    illegal HTML (label within label) and browsers route the
-                    inner click away, so React never sees onChange. */}
+                {/* 动效偏好是一组单选按钮，所以这一行用 div：
+                    若把选项 label 嵌套进字段 <label>，就是非法 HTML
+                    （label 套 label），浏览器会把内部点击导向别处，
+                    使 React 始终收不到 onChange。 */}
                 <div className={state.enabled ? css.field : `${css.field} ${css.fieldDisabled}`}>
                   <span className={css.fieldHead}>
                     <span className={css.label}>{t('motionPreference')}</span>

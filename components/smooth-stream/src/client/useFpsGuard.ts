@@ -1,11 +1,10 @@
 /**
- * Performance guard for the streaming reveal.
+ * 流式显现的性能守卫。
  *
- * Feeds an EMA-smoothed frame-rate monitor from a rAF loop while streaming
- * and tracks whether the reply is on-screen. The returned `shouldHoldBack`
- * predicate is true only while the frame rate is below the threshold AND the
- * reply is offscreen — exactly the spec's "skip offscreen DOM updates when
- * FPS < 30" rule. The smoother consumes the predicate as its commit veto.
+ * 流式输出期间由 rAF 循环为 EMA 平滑的帧率监视器提供采样，并跟踪回复是否在屏幕内。
+ * 返回的 `shouldHoldBack` 谓词仅在帧率低于阈值且回复位于屏幕外时为 true，
+ * 正好对应规范中“FPS < 30 时跳过屏幕外 DOM 更新”的规则。
+ * smoother 将该谓词用作其提交否决条件。
  */
 
 import { useCallback, useEffect, useRef } from 'react'
@@ -60,8 +59,8 @@ export function useFpsGuard(active: boolean): {
       }
       return true
     }
-    // The frame-rate monitor no longer owns a rAF chain of its own: it rides
-    // the shared document clock and only re-arms while the reply is streaming.
+    // 帧率监视器不再拥有自己的 rAF 链：它依附共享的 document 时钟，
+    // 且仅在回复流式输出时重新挂载。
     const coordinator = FrameCoordinator.forDocument()
     const taskId = coordinator.registerTask({ onSimulate: (_dtMs, now) => frame(now) })
     return () => {
@@ -91,7 +90,7 @@ export function useFpsGuard(active: boolean): {
   }, [])
 
   useEffect(() => {
-    // React 18 StrictMode replays effect cleanup without detaching the DOM ref.
+    // React 18 StrictMode 会重放 effect cleanup，而不会解绑 DOM ref。
     if (observerRef.current === null) ref(elementRef.current)
     return () => {
       observerRef.current?.disconnect()

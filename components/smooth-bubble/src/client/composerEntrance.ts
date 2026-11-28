@@ -8,7 +8,7 @@ interface ComposerSnapshot {
   rect: DOMRectReadOnly
 }
 
-/** Carry the resident composer through the first-send hero-to-active layout change. */
+/** 让常驻 composer 平滑穿过首次发送时从 hero 到 active 的 layout 变化。 */
 export function createComposerEntrance() {
   let snapshot: ComposerSnapshot | undefined
   let expiry: ReturnType<typeof setTimeout> | undefined
@@ -33,7 +33,7 @@ export function createComposerEntrance() {
     if (rect.width <= 0 || rect.height <= 0) return
     dispose()
     snapshot = { scope, phaseAttribute, session: scope.getAttribute('data-conversation-session'), card, rect }
-    // A rejected send must not animate a later navigation out of the hero.
+    // 发送被拒绝时，不能让之后的导航仍执行从 hero 出发的动画。
     expiry = setTimeout(clearSnapshot, 5000)
   }
   const reconcile = (): void => {
@@ -44,8 +44,8 @@ export function createComposerEntrance() {
       dispose()
       return
     }
-    // Ignore settling and the editor's own data-phase attribute. The resident
-    // Conversation content owns when its composer actually docks at the bottom.
+    // 忽略 settling 以及编辑器自身的 data-phase 属性。composer 何时真正
+    // 停靠到底部，由常驻的 Conversation 内容决定。
     if (scope.getAttribute(phaseAttribute) !== 'active') return
     const card = scope.contains(previous.card) ? previous.card : scope.querySelector<HTMLElement>('[data-composer-card]')
     if (card === null || typeof card.animate !== 'function') { clearSnapshot(); return }
@@ -70,8 +70,8 @@ export function createComposerEntrance() {
     }
     let animation: Animation
     try {
-      // Invert the Host layout jump before paint, then move the actual editable
-      // card to its native position. No cloned input or layout writes are needed.
+      // 在 paint 之前反向抵消 Host 的 layout 跳变，再把真实的可编辑
+      // card 移到它的原生位置。无需克隆 input，也无需写 layout。
       animation = card.animate(frames, {
         duration: SEND_FLIGHT_MS, easing: 'linear', fill: 'both', composite: 'add',
       })

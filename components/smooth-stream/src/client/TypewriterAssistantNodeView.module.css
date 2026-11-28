@@ -1,20 +1,17 @@
 /*
- * Font size and line height follow the Host's content-font axis, with
- * fallbacks chosen so that EACH supported Harness version renders exactly what
- * its own assistant root renders.
+ * 字号与行高跟随 Host 的内容字体轴，所选回退值确保每个受支持的 Harness 版本
+ * 的渲染结果与其自身 assistant 根节点完全一致。
  *
- * The axis is published on `document.body` by the Harness layout plugin
- * (`--dsh-content-font-size`) and derived by its theme stylesheet
- * (`--dsh-content-font-delta: calc(size - 14px)`,
- * `--dsh-content-font-size-secondary`, `--dsh-content-font-delta-secondary`).
- * No package in the pinned 0.1.0-rc.6 dependency tree assigns any of them -
- * rc.6 has neither the layout nor the theme plugin - and rc.6's own assistant
- * root is a hard `16px/28px`.
+ * 该轴由 Harness layout 插件发布到 `document.body`
+ * （`--dsh-content-font-size`），并由其主题样式表推导
+ * （`--dsh-content-font-delta: calc(size - 14px)`、
+ * `--dsh-content-font-size-secondary`、`--dsh-content-font-delta-secondary`）。
+ * 锁定版本 0.1.0-rc.6 的依赖树中没有任何包设置它们——rc.6 既没有 layout
+ * 插件，也没有主题插件——而 rc.6 自身的 assistant 根节点是硬编码的 `16px/28px`。
  *
- * So the fallback has to be rc.6's value, not 14px: `var(size, 16px)` with
- * `calc(24px + var(delta, 4px))` yields 16px/28px on rc.6 (matching its root)
- * and the Host's live value on 0.1.5+ (where the same expression is what the
- * Harness itself writes).
+ * 因此回退值必须是 rc.6 的值而非 14px：`var(size, 16px)` 配合
+ * `calc(24px + var(delta, 4px))` 在 rc.6 上得到 16px/28px（与其根节点一致），
+ * 在 0.1.5+ 上得到 Host 的实时值（Harness 自身写入的正是同一表达式）。
  */
 .root {
   display: flex;
@@ -89,10 +86,9 @@
 }
 
 /*
- * Think text reads the secondary tier, mirroring the Harness's own reasoning
- * row (`ui-chat/src/client/chat/ReasoningRow.module.css`): one step under the
- * body size, with `secondary` fallbacks that reproduce rc.6's hard `14px/24px`
- * when no Host axis is published.
+ * 思考文本使用次级层级，与 Harness 自身的 reasoning 行一致
+ * （`ui-chat/src/client/chat/ReasoningRow.module.css`）：比正文小一级，
+ * `secondary` 回退值在 Host 未发布字体轴时复现 rc.6 的硬编码 `14px/24px`。
  */
 .thinkSummary {
   min-width: 0;
@@ -110,18 +106,17 @@
 }
 
 .thinkBody {
-  /* Indent under the title, which starts at leading (16 + delta) + gap 6. */
+  /* 缩进到标题下方，标题起始于 leading（16 + delta）+ 6 的间隙。 */
   padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
   color: var(--dsw-alias-label-tertiary);
   font-size: var(--dsh-content-font-size-secondary, 14px);
   line-height: calc(20px + var(--dsh-content-font-delta-secondary, 4px));
   white-space: pre-wrap;
   word-break: break-word;
-  /* Capped by default, which is what the `limited` fold height means: once the
-     reasoning passes this height the box scrolls on its own instead of pushing
-     the conversation down. Choosing "full height" adds `data-unbounded` below,
-     which lifts the cap so the conversation follower owns the scroll.
-     `--dsh-thinking-max-height` retunes the cap without touching this file. */
+  /* 默认限高，这正是 `limited` 折叠高度的含义：思考内容一旦超过此高度，
+     盒子便自行滚动，而不是把对话向下推。选择“完整高度”会在下方加上
+     `data-unbounded`，解除上限，让对话跟随逻辑掌握滚动。
+     `--dsh-thinking-max-height` 可在不修改本文件的情况下调整该上限。 */
   max-height: var(--dsh-thinking-max-height, 300px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -130,15 +125,15 @@
   contain: layout;
 }
 
-/* Boundaries are measured line starts, never arbitrary source offsets. No
-   intrinsic-size guesses or offscreen placeholders: all source stays laid out. */
+/* 边界取实测的行首位置，绝不使用任意的源码偏移。不做固有尺寸猜测，
+   也不用离屏占位元素：所有源码始终保持排版状态。 */
 .thinkChunk {
   display: block;
   contain: layout style;
 }
 
-/* Full-height preference: the block grows in place and the conversation
-   follower owns the scroll position, so the inner scroll box disappears. */
+/* 完整高度偏好：块在原位增长，滚动位置由对话跟随逻辑掌握，
+   因此内部滚动盒随之消失。 */
 .thinkBody[data-unbounded] {
   max-height: none;
   overflow-y: visible;
@@ -146,24 +141,20 @@
   contain: none;
 }
 
-/* Capped box only: text riding under the top edge dissolves into the reasoning
-   card instead of being sliced by it. A mask needs no knowledge of the surface
-   colour, so it holds for both themes and for a tinted transcript.
-   `data-scrolled` gates it — at rest the first line must stay fully readable —
-   and the body maintains that attribute from its own scroll position.
+/* 仅限限高盒子：贴近上边缘的文字会融入推理卡片，而不是被卡片切掉。遮罩
+   无需知晓表面颜色，因此对两种主题以及带色调的会话记录都成立。
+   `data-scrolled` 控制其启用——静止时首行必须保持完全可读——而正文会
+   根据自身滚动位置维护该属性。
 
-   The ramp is deliberately long and eased: a short linear fade reads as a hard
-   edge with soft corners instead of a dissolve. The curve rises early, so text
-   regains full contrast within the first half while the very top still vanishes
-   completely. `--dsh-thinking-fade-top` retunes the whole span. */
+   渐变区间刻意拉长并带缓动：短促的线性渐变看起来像带柔化边角的硬边，
+   而非渐隐。曲线前段上升较快，文字在前半段即恢复完整对比度，而最顶部
+   仍完全消失。`--dsh-thinking-fade-top` 可调整整个区间的长度。 */
 .thinkBody:not([data-unbounded])[data-scrolled] {
   --dsh-smooth-stream-think-fade: var(--dsh-thinking-fade-top, 64px);
-  /* Mask the whole box with one gradient. `mask-size` + `no-repeat` looked
-     cheaper, but CSS mask treats everything outside the mask image as
-     transparent: the 64px band hid every line below it while the layout kept
-     the full height, which showed up as a large blank reasoning body. The
-     full-height gradient is opaque below the ramp, so only the top strip
-     actually fades. */
+  /* 用一个完整高度的渐变遮罩整个盒子。`mask-size` + `no-repeat` 看似更省，
+     但 CSS mask 会把遮罩图之外的区域当作透明：64px 条带以下的每一行都被
+     遮住，而布局仍保留完整高度，于是思考正文出现一大片空白。完整高度的
+     渐变在 ramp 以下是完全不透明的，只有顶部条带真正渐隐。 */
   -webkit-mask-image: linear-gradient(
     to bottom,
     #0000 0,
@@ -227,8 +218,8 @@
 }
 
 /*
- * AnimatedDisclosure chrome: mirrors the harness DisclosureRow geometry
- * ([16px leading] gap 6 [title 14/24]) plus the hover icon->chevron preview.
+ * AnimatedDisclosure 外观：复刻 harness DisclosureRow 的几何结构
+ * （[16px leading] gap 6 [title 14/24]），外加悬停时图标→箭头的预览效果。
  */
 .disclosureRoot {
   display: flex;
@@ -242,8 +233,8 @@
   overflow: hidden;
   display: flex;
   align-items: center;
-  /* The Harness DisclosureRow reserves this row with the same expression, so
-   * the disclosure grows with the reading font instead of clipping it. */
+  /* Harness 的 DisclosureRow 用同一表达式预留该行高度，因此
+   * disclosure 会随正文字号增长，而不会被裁切。 */
   height: calc(24px + var(--dsh-content-font-delta, 0px));
   min-width: 0;
   cursor: pointer;
@@ -296,13 +287,11 @@
 }
 
 /*
- * The animated body: one grid track transitions 0fr <-> 1fr, so the height
- * glides to the body's natural size with no measured pixel target. The direct
- * child clips to the track; `visibility` (not display) keeps a collapsed body
- * out of the accessibility tree and tab order while it still measures for the
- * animation - it flips visible immediately on expand and waits for the height
- * to collapse before hiding. Rides the deepsuite curve tokens with fallbacks
- * for standalone composition.
+ * 动画正文：单条 grid 轨道在 0fr <-> 1fr 之间过渡，因此高度会平滑滑向正文的
+ * 自然尺寸，无需测量像素目标。直接子元素按轨道裁剪；使用 `visibility`（而非
+ * display）使折叠状态的正文仍参与动画测量，同时退出无障碍树与 Tab 顺序——
+ * 展开时立即转为可见，隐藏则等待高度折叠完成。沿用 deepsuite 曲线 token，
+ * 并为独立组合场景提供回退值。
  */
 .disclosureContent {
   display: grid;
@@ -345,9 +334,9 @@
   padding-bottom: 0 !important;
 }
 
-/* Auto-close at stream end snaps instead of animating: the follower's settle
- * spring already absorbs the height step through the compositor, so a grid
- * animation would double-animate the same collapse for a dozen frames. */
+/* 流结束时自动收起时直接吸附而不播放动画：跟随逻辑的结算弹簧
+ * 已在合成器层面吸收了高度变化，再用 grid 动画会让同一次收起
+ * 重复动画十几帧。 */
 .disclosureContent[data-no-transition] {
   transition: none;
 }
@@ -395,9 +384,8 @@
 }
 
 /*
- * Follow host: ordinary document flow. The assistant node owns follow during
- * streaming; the last text block takes over while its settled queue drains
- * (see useConversationFollow).
+ * 跟随 host：走普通文档流。流式输出期间，assistant 节点负责跟随；最后一个
+ * 文本块在已结算队列排空期间接管（见 useConversationFollow）。
  */
 .follow {
   contain: layout style;
@@ -405,12 +393,10 @@
 }
 
 /*
- * Inline code is allowed to wrap inside list items. The Harness markdown
- * theme uses `inline-flex` for its single-line code treatment, but an
- * inline-flex box can expose multiple painted line boxes without contributing
- * their full height to a trimmed list-item line box in Chromium. Keep the
- * code's font and padding while using normal inline layout so every wrapped
- * line participates in the parent list item's geometry.
+ * 允许行内代码在列表项内换行。Harness markdown 主题对单行代码样式使用
+ * `inline-flex`，但在 Chromium 中，inline-flex 盒子可能绘制出多个行盒，却不把
+ * 它们的完整高度计入经过裁剪的列表项行盒。保留代码的字体与内边距，改用普通
+ * 行内布局，使每个换行后的行都参与父列表项的几何计算。
  */
 .root :not(pre) > code {
   display: inline;
@@ -421,31 +407,26 @@
 }
 
 /*
- * Trim the half-leading above and below each text block so line boxes hug
- * the font's ascent/descent edges. `text` edges are used instead of
- * `cap alphabetic` because assistant text is CJK-heavy and cap-height
- * trimming would clip ideographic glyphs.
+ * 裁掉每个文本块上下两端的半行距，使行盒贴合字体的 ascent/descent 边缘。
+ * 使用 `text` 边缘而非 `cap alphabetic`，因为 assistant 文本以 CJK 为主，
+ * 按 cap height 裁剪会切掉表意文字字形。
  */
 @supports (text-box-trim: trim-both) {
-  /* List-item line boxes must retain their full leading. A wrapped inline
-   * code element is an inline-flex formatting context; Chromium's
-   * text-box-trim can shrink the li's layout box below the code's painted
-   * second line, letting the following item start inside that line.
+  /* 列表项的行盒必须保留完整行距。换行的行内代码元素是一个 inline-flex
+   * 格式化上下文；Chromium 的 text-box-trim 可能把 li 的布局盒压缩到代码
+   * 绘制的第二行以下，使紧随其后的列表项从该行内部开始。
    *
-   * Blocks carrying replaced content are excluded for the same reason, only
-   * worse. The trim is measured from the block's *text* edges, so a paragraph
-   * whose entire inline content is one tall inline-block collapses to a single
-   * text line: the Harness renders a workspace image as
-   * `<p><button class="imageButton"><img class="image"></button></p>`, and
-   * `vertical-align: middle` (kernel `MarkdownText.module.css`) straddles that
-   * ~17px line with the full image box (540x360 for a 1200x800 source). The
-   * paragraph then contributes only its text line to the flow, so the heading
-   * and table below are laid out inside the image's painted area while the
-   * image covers the paragraphs above it. Keep the full line box whenever the
-   * block holds a replaced element or inline code: fragmented inline code
-   * with padding can also lose adjacent CJK glyphs under Chromium trimming.
-   * The replaced-content list is the union of upstream's (`code` included for
-   * the CJK fragmentation fix) and the fork's (`picture`, `svg`, `.katex`). */
+   * 携带替换内容的块出于同样原因被排除，而且问题更严重。裁剪以块的
+   * *text* 边缘为基准，因此整个行内内容只是一个高 inline-block 的段落会
+   * 坍缩成单行文本：Harness 把工作区图片渲染为
+   * `<p><button class="imageButton"><img class="image"></button></p>`，而
+   * `vertical-align: middle`（内核 `MarkdownText.module.css`）会让完整图片盒
+   * （1200x800 源图对应 540x360）跨越这约 17px 的行。该段落于是只把文本行
+   * 贡献给文档流，下方标题和表格便会被布局到图片的绘制区域内，而图片又覆盖
+   * 其上方的段落。只要块内含有替换元素或行内代码，就保留完整行盒：带内边距
+   * 的碎片化行内代码在 Chromium 裁剪下也可能丢失相邻的 CJK 字形。
+   * 替换内容清单是上游清单（为修复 CJK 碎片化而包含 `code`）与
+   * fork 清单（`picture`、`svg`、`.katex`）的并集。 */
   .root :is(p, h1, h2, h3, h4, h5, h6, blockquote):not(:has(img, picture, video, canvas, svg, iframe, object, embed, code, :global(.katex))) {
     text-box-trim: trim-both;
     text-box-edge: text;

@@ -1,28 +1,25 @@
 /**
- * Keep DSH's composer statistics dialogs attached to the pill that opened them.
+ * 让 DSH 的 composer 统计对话框始终附着在打开它的 pill 上。
  *
- * The Host renders them as `document.body` portals placed by CSS Anchor
- * Positioning: the panel carries an inline `position-anchor` and the Host sheet
- * writes TWO vertical declarations at once — `top: max(12px,
- * var(--dsh-frame-overlay-top, 12px))` as the window clamp and
- * `bottom: max(12px, calc(anchor(top) + 8px))` as the actual placement — while
- * `height: fit-content` makes that pair over-constrained.
+ * Host 把它们作为 `document.body` portal 渲染，由 CSS Anchor
+ * Positioning 定位：面板带内联 `position-anchor`，Host 样式表同时写入
+ * 两条垂直声明——`top: max(12px, var(--dsh-frame-overlay-top, 12px))`
+ * 作为窗口钳制，`bottom: max(12px, calc(anchor(top) + 8px))` 作为实际
+ * 定位——而 `height: fit-content` 使这对声明过度约束。
  *
- * Chromium 143 resolved the pair in favour of the anchor, so the dialog grew
- * upward from its pill. Newer kernels (the Electron desktop shell's Chromium
- * 152/157; reproduced standalone) resolve it in favour of `top`, which pins the
- * dialog to the window's overlay top: it reads as if the panel had been taken
- * out of the composer and moved into the scrolling transcript.
+ * Chromium 143 解析这对声明时偏向锚点，因此对话框从 pill 向上生长。
+ * 更新的内核（Electron 桌面外壳的 Chromium 152/157；可独立复现）偏向
+ * `top`，把对话框钉在窗口的 overlay 顶部：看起来就像面板被从 composer
+ * 中取出、搬进了滚动中的 transcript。
  *
- * The CSS rule below releases the `top` half for the dialog families that
- * declare the stable content markers. The placement pass is the load-bearing
- * half: it writes the dialog's insets itself from its anchor's live viewport
- * box, so the result no longer depends on which declaration a given engine
- * prefers, on `position-try-fallbacks`, or on compositor shifts.
+ * 下面的 CSS 规则会对声明了稳定内容标记的对话框系列释放 `top` 那一半。
+ * 定位流程才是关键的一半：它依据锚点实时的 viewport 盒自行写入对话框的
+ * inset，因此结果不再取决于某个引擎偏好哪条声明、`position-try-fallbacks`，
+ * 或合成器位移。
  *
- * Only composer surfaces are placed: the anchor must be a statistics pill or
- * live inside the composer card. Menus and popovers keep their own placement —
- * they can legitimately open BELOW the trigger through a position-try fallback.
+ * 只定位 composer 表面：锚点必须是统计 pill，或位于 composer card 内部。
+ * 菜单和 popover 保留自己的定位——它们完全可能通过 position-try 回退
+ * 在触发器下方打开。
  */
 const TAG_ID = 'dsh-smooth-stream/anchor-overlay-placement.css'
 const PLUGIN = 'dsh-smooth-stream'
@@ -36,7 +33,7 @@ const RULE = [
   '}',
 ].join('\n')
 
-/** Every anchor name the element publishes (a list may carry several). */
+/** 该元素声明的所有锚点名（一个列表可能包含多个）。 */
 function anchorNames(el: Element): string[] {
   const computed = getComputedStyle(el).getPropertyValue('anchor-name')
   const inline = el instanceof HTMLElement ? el.style.getPropertyValue('anchor-name') : ''
@@ -47,9 +44,9 @@ function anchorNames(el: Element): string[] {
 }
 
 /**
- * The composer stack around the input card: the card itself, the docks under it
- * (statistics, context pressure) and the seat that holds both. Anchors live on
- * any of its controls, not only inside the card.
+ * 输入 card 周围的 composer 堆栈：card 本身、其下方的 dock
+ * （统计、上下文压力），以及同时容纳两者的座位。锚点可以
+ * 出现在其中任一控件上，而不只是在 card 内部。
  */
 function composerRegion(): Element | null {
   const card = document.querySelector<HTMLElement>('[data-composer-card]')
@@ -63,27 +60,27 @@ function composerRegion(): Element | null {
   return document.querySelector('[data-slot*="composer"], [data-slot*="conversation.input"]')
 }
 
-/** The element the dialog is anchored to, resolved through its own anchor name. */
+/** 对话框所锚定的元素，通过它自身的锚点名解析。 */
 function anchorElement(panel: HTMLElement): HTMLElement | null {
   const wanted = getComputedStyle(panel).getPropertyValue('position-anchor').trim()
   if (wanted === '') return null
-  // The statistics pills are a handful of elements and answer most dialogs.
+  // 统计 pill 只有少数几个元素，却能对上大多数对话框。
   for (const pill of document.querySelectorAll<HTMLElement>('[data-composer-stat]')) {
     if (anchorNames(pill).includes(wanted)) return pill
   }
-  // Context pressure, permission and the rest of the composer controls live in
-  // the composer stack around the card.
+  // 上下文压力、权限以及其余 composer 控件位于
+  // card 周围的 composer 堆栈中。
   const region = composerRegion()
   if (region === null) return null
   for (const element of region.querySelectorAll<HTMLElement>('*')) {
     if (anchorNames(element).includes(wanted)) return element
   }
-  // Last resort for markup where the anchor name is not readable: an expanded
-  // control in the composer stack is the trigger that opened this dialog.
+  // 兜底：当标记中的锚点名不可读时，将 composer 堆栈里处于展开状态的
+  // 控件视为打开此对话框的触发器。
   return region.querySelector<HTMLElement>('[aria-expanded="true"]')
 }
 
-/** Which statistics control opened this dialog, when it carries the markers. */
+/** 带有标记时，判断是哪个统计控件打开了此对话框。 */
 function statsKind(panel: HTMLElement): string | null {
   if (panel.querySelector('[data-session-stats-usage]') !== null) return 'usage'
   if (panel.querySelector('[data-session-stats-details]') !== null) return 'activity'
@@ -91,15 +88,15 @@ function statsKind(panel: HTMLElement): string | null {
 }
 
 /**
- * Place one open composer dialog above its anchor.
+ * 将一个已打开的 composer 对话框放到其锚点上方。
  *
- * The insets are written against the panel's own containing block rather than
- * the viewport: the engine may resolve `position: fixed` against a transformed
- * ancestor, so the block's origin is measured first (neutral insets, one layout
- * pass) and subtracted from the wanted viewport coordinates.
- * @param panel - the body-portal dialog element.
- * @returns the applied gap between the panel's bottom and the anchor's top, or
- *   null when the dialog is not a composer dialog (or has not laid out yet).
+ * inset 依据面板自身的包含块而非 viewport 写入：引擎可能把
+ * `position: fixed` 解析到某个已变换的祖先上，因此先测量该块的
+ * 原点（使用中性 inset，执行一次 layout），再从期望的 viewport
+ * 坐标中减去。
+ * @param panel - body 中的 portal 对话框元素。
+ * @returns 面板底部与锚点顶部之间实际生效的间距；当该对话框
+ *   不是 composer 对话框（或尚未完成 layout）时返回 null。
  */
 export function placeStatsDialog(panel: HTMLElement): number | null {
   const kind = statsKind(panel)
@@ -107,16 +104,16 @@ export function placeStatsDialog(panel: HTMLElement): number | null {
     ? document.querySelector<HTMLElement>(`[data-composer-stat="${kind}"]`) ?? anchorElement(panel)
     : anchorElement(panel)
   if (anchor === null) return null
-  // Both lookups above are composer-scoped by construction; anything else is a
-  // menu or a page-level popover and keeps the Host's own placement.
+  // 上面两次查找在构造上就限定在 composer 范围内；其余元素都是
+  // 菜单或页面级 popover，保留 Host 自身的定位。
   if (kind === null && !anchor.hasAttribute('data-composer-stat')
     && composerRegion()?.contains(anchor) !== true) return null
   panel.style.setProperty('top', '0px', 'important')
   panel.style.setProperty('bottom', 'auto', 'important')
   panel.style.setProperty('left', '0px', 'important')
   panel.style.setProperty('right', 'auto', 'important')
-  // Reading after the neutral write resolves the containing block origin and
-  // the dialog's natural height in one forced layout.
+  // 在中性写入之后读取，可在一次强制 layout 中同时确定
+  // 包含块原点与对话框的自然高度。
   const box = panel.getBoundingClientRect()
   const pill = anchor.getBoundingClientRect()
   if (box.width <= 0 || box.height <= 0 || pill.width <= 0) return null
@@ -131,8 +128,8 @@ export function placeStatsDialog(panel: HTMLElement): number | null {
 }
 
 /**
- * Install the stylesheet for the current document.
- * @returns disposer that removes the rule when this plugin created the sheet.
+ * 为当前 document 安装样式表。
+ * @returns 当本插件创建了该 sheet 时，返回用于移除规则的 disposer。
  */
 export function installAnchorOverlayPlacement(): () => void {
   if (typeof document === 'undefined' || document.head === null) return () => {}
@@ -154,10 +151,10 @@ export function installAnchorOverlayPlacement(): () => void {
 }
 
 /**
- * Keep every open composer dialog placed above its anchor.
- * The Host mounts the dialog on open and removes it on dismiss, so the body's
- * child list is the whole lifecycle.
- * @returns disposer that stops observing and removes the installed sheet.
+ * 让每个已打开的 composer 对话框都定位在其锚点上方。
+ * Host 在打开时挂载对话框、关闭时移除，因此 body 的子节点列表
+ * 就是完整的生命周期。
+ * @returns 停止观察并移除已安装 sheet 的 disposer。
  */
 export function installStatsDialogPlacement(): () => void {
   if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return () => {}
@@ -165,8 +162,8 @@ export function installStatsDialogPlacement(): () => void {
   const placeAll = (): void => {
     for (const panel of document.querySelectorAll<HTMLElement>(CANDIDATE)) placeStatsDialog(panel)
   }
-  // A dialog whose content has not laid out yet reports a zero box; one more
-  // pass on the next frame catches it after the commit paints.
+  // 内容尚未完成 layout 的对话框会报告零尺寸盒；下一帧再执行一次
+  // 就能在 commit 完成 paint 之后捕获它。
   const placeSoon = (panel: HTMLElement): void => {
     if (placeStatsDialog(panel) !== null) return
     requestAnimationFrame(() => { placeStatsDialog(panel) })

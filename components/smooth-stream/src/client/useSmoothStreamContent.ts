@@ -1,16 +1,14 @@
 /**
- * Stream-smoothing reveal hook.
+ * 流式平滑显示 hook。
  *
- * Buffers the model's chunked text and reveals it at a cadence that tracks
- * the observed arrival rate, so a long reply never dumps whole paragraphs at
- * once and a fast stream never stutters. Port of lobe-ui's smoother: EMA
- * arrival cps + chunk size, backlog pressure, commit-interval widening with
- * tail length, and a flush-speed settle drain once the input idles. The
- * reveal decision is the pure {@link computeRevealStep} for unit tests.
+ * 缓冲模型输出的分块文本，并按跟踪观测到达速率的节奏逐步显示：
+ * 长回复不会一次吐出整段内容，快速流也不会卡顿。移植自 lobe-ui 的
+ * smoother：EMA 到达 cps + 分块大小、backlog 压力、随尾部长度加宽的
+ * commit 间隔，以及输入空闲后按 flush 速度收敛排空。每次显示的决策由纯函数
+ * {@link computeRevealStep} 完成，便于单元测试。
  *
- * `shouldHoldBack` is the performance guard's veto: while it returns true the
- * loop keeps measuring but skips the DOM commit, so an offscreen reply never
- * competes with visible frames when the frame rate is degraded.
+ * `shouldHoldBack` 是性能守卫的否决开关：只要它返回 true，循环仍会继续测量，
+ * 但跳过 DOM commit，使屏幕外的回复在帧率下降时不会与可见帧争抢资源。
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -83,12 +81,12 @@ export const PRESET_CONFIG: Record<StreamSmoothingPreset, StreamSmoothingPresetC
   },
 }
 
-/** Pressure curve from the reference stream renderer. */
+/** 取自参考流渲染器的压力曲线。 */
 export const QUEUE_BASE_SPEED_CPS = 90
 export const QUEUE_ACCEL_EXPONENT = 1.25
 export const QUEUE_PRESSURE_FACTOR = 0.85
 export const QUEUE_MAX_SPEED_CPS = 600
-/** Hard cap on how far display may trail a live stream, in characters. */
+/** 实时流中显示允许落后于输入的最大字符数硬上限。 */
 export const LIVE_LAG_CHAR_CEILING = 32
 const CATCHUP_SECONDS = 0.15
 
@@ -97,10 +95,10 @@ export const clamp = (value: number, min: number, max: number): number => {
 }
 
 /**
- * Reference pressure-buffer reveal for a frame that starts without debt.
- * @param backlog - Unrevealed characters.
- * @param dtMs - Frame delta in ms.
- * @returns Characters to reveal this frame.
+ * 无遗留债务的帧所采用的参考压力缓冲显示量。
+ * @param backlog - 尚未显示的字符数。
+ * @param dtMs - 帧间隔，单位 ms。
+ * @returns 本帧要显示的字符数。
  */
 export function computeQueueReveal(backlog: number, dtMs: number): number {
   if (backlog <= 0 || dtMs <= 0) return 0
@@ -113,7 +111,7 @@ export interface AdaptiveQueueStep {
   readonly speedCps: number
 }
 
-/** Float-debt queue integration from `ultimate_stream_physics_scroller.html`. */
+/** 来自 `ultimate_stream_physics_scroller.html` 的浮点债务队列积分。 */
 export function computeAdaptiveQueueStep(
   backlog: number,
   dtMs: number,
@@ -132,7 +130,7 @@ export function computeAdaptiveQueueStep(
   return { revealChars, debt: revealChars >= backlog ? 0 : accumulated - revealChars, speedCps }
 }
 
-/** Counts user-perceived characters (code points), not UTF-16 units. */
+/** 统计用户感知的字符数（code point），而非 UTF-16 单元数。 */
 export const countChars = (text: string): number => {
   let count = 0
   for (const char of text) {
@@ -143,11 +141,10 @@ export const countChars = (text: string): number => {
 }
 
 /**
- * Drain rate for backlog beyond the tail-lag ceiling: the displayed text may
- * trail the stream by at most `backlogCharCeiling` characters for at most
- * `backlogSecondCeiling` seconds. The constants are a smoothness invariant
- * (bounded lag is the reason the reveal never stalls mid-reply), so they are
- * not config fields; the preset multiplier is how a deployment tunes them.
+ * 超出尾部滞后上限那部分 backlog 的排空速率：显示文本最多落后流
+ * `backlogCharCeiling` 个字符、最多持续 `backlogSecondCeiling` 秒。这些常量
+ * 属于平滑性不变量（正是有界滞后保证了显示过程不会在回复中途停滞），因此
+ * 不作为配置项；部署时通过预设倍率来调节。
  */
 export const BACKLOG_CHAR_CEILING = 300
 export const BACKLOG_SECOND_CEILING = 2
@@ -158,11 +155,11 @@ export interface SettleDrainInput {
   readonly settling: boolean
 }
 
-/** Pure settle-drain decision shared by the frame loop and its tests. */
+/** 帧循环与其测试共用的纯函数式 settle-drain 决策。 */
 export function computeSettleDrain(config: StreamSmoothingPresetConfig, input: SettleDrainInput): number {
   if (input.inputActive || !input.settling) return 0
-  // A settled stream must drain fast enough to finish the reply promptly:
-  // lag beyond the ceiling drains within the second ceiling.
+  // 已结束的流必须排空得足够快，才能及时收尾回复：
+  // 超出上限的滞后会在该秒数上限内排空。
   const overflow = Math.max(0, input.backlog - BACKLOG_CHAR_CEILING)
   const overflowCps = (overflow * 1000) / BACKLOG_SECOND_CEILING
   const drainTargetMs = clamp(input.backlog * 8, config.settleDrainMinMs, config.settleDrainMaxMs)
@@ -171,8 +168,8 @@ export function computeSettleDrain(config: StreamSmoothingPresetConfig, input: S
 }
 
 /**
- * Fixed velocity that closes a producer-complete queue within its deadline.
- * This completion-only target may exceed the live-stream flush ceiling.
+ * 在截止时间内清空生产者已完成队列的固定速度。
+ * 该目标仅用于完成阶段，可能超过实时流的 flush 上限。
  */
 export function computeCompletionDrain(
   config: StreamSmoothingPresetConfig,
@@ -195,38 +192,36 @@ export function computeCompletionDrain(
 }
 
 /**
- * Drain rate multiplier once the input ends: leftover backlog reveals at
- * this multiple of the steady rate, so the end never drags.
+ * 输入结束后的排空速率倍率：剩余的 backlog 以稳态速率的该倍数显示，
+ * 使结尾不会拖沓。
  */
 export const SETTLE_DRAIN_MULTIPLIER = 1.8
-/** Time constant for ramping the completion-drain velocity up from streaming pace. */
+/** 将完成排空速度从流式速率逐步抬升的时间常数。 */
 export const SETTLE_RAMP_TAU_S = 0.09
 /**
- * Hard ceiling on character reveal per frame during completion drain to
- * prevent main-thread Long Tasks (React commit + markdown re-render spikes).
- * At 60-120Hz, 400 chars/frame provides 24k-48k cps throughput, allowing
- * backlogs to settle smoothly across 1-3 frames without UI freeze.
+ * 完成排空阶段每帧字符显示量的硬上限，用于避免主线程 Long Task
+ * （React commit + markdown 重新渲染造成的尖峰）。
+ * 在 60-120Hz 下，400 字符/帧可提供 24k-48k cps 的吞吐，
+ * 使 backlog 在 1-3 帧内平滑收敛，而不致 UI 冻结。
  */
 export const MAX_COMPLETION_DRAIN_CHARS_PER_FRAME = 400
 
 /**
- * Largest slice of elapsed time one frame's reveal may be paced by.
+ * 单帧显示节奏所依据的最大耗时切片。
  *
- * Reveal volume is proportional to the frame's dt, which inverts into a
- * feedback loop when a frame overruns its budget: a long task, a GC pause or a
- * heavy paint makes dt large, that frame then reveals proportionally more text,
- * and the next frame is heavier still — the visible catch-up lurch. One 32ms
- * visual interval is the same clamp the follow spring already applies
- * (`FOLLOW_MAX_FRAME_MS` in teleprompterGlide), so text growth and the scroll
- * spring advance in the same units and a stall is repaid over the following
- * frames instead of in one.
+ * 显示量与帧的 dt 成正比，当某帧超出预算时就会形成正反馈：一次 long task、
+ * 一次 GC 停顿或一次耗时的 paint 会让 dt 变大，该帧便按比例显示更多文本，
+ * 下一帧更重——这就是可见的追赶快进。一个 32ms 的视觉间隔与 follow spring
+ * 已采用的钳制相同（teleprompterGlide 中的 `FOLLOW_MAX_FRAME_MS`），
+ * 因此文本增长与滚动 spring 以相同单位推进，卡顿会在后续帧中补偿，
+ * 而不是在一帧内补完。
  */
 export const REVEAL_MAX_GROWTH_MS = 32
 
-/** Recovery is opt-in for plain-text thinking; Markdown keeps its visual pace. */
+/** 追赶仅在纯文本 thinking 中按需启用；Markdown 保持其视觉节奏。 */
 export const MAX_LIVE_RECOVERY_CPS = 12000
 
-/** Bounded, elapsed-time-based catch-up; never dumps an entire queued burst. */
+/** 基于已耗时、有上限的追赶；绝不一次性倾倒整个排队的突发数据。 */
 export function computeLiveBacklogStep(
   backlog: number,
   dtMs: number,
@@ -253,7 +248,7 @@ export interface RevealStepInput {
   readonly emaCps: number
   readonly inputActive: boolean
   readonly settling: boolean
-  /** Fixed reveal rate; overrides the arrival-tracking cadence entirely. */
+  /** 固定显示速率；完全覆盖按到达速率跟踪的节奏。 */
   readonly steadyCps?: number | undefined
 }
 
@@ -262,10 +257,10 @@ export interface RevealStepResult {
   readonly targetLagChars: number
 }
 
-/** Pure per-frame reveal decision shared by the loop and its tests. */
+/** 帧循环与其测试共用的纯函数式逐帧显示决策。 */
 export function computeRevealStep(config: StreamSmoothingPresetConfig, input: RevealStepInput, dtSeconds: number): RevealStepResult {
-  // Track the faster of the two EMAs and do not clamp to the old low maxCps
-  // ceiling — that cap is why a fast model left hundreds of chars unrevealed.
+  // 取两个 EMA 中较快的一个，且不套用旧的 maxCps 低上限——
+  // 正是那个上限导致快速模型有数百字符迟迟不显示。
   const trackedCps = Math.max(input.emaCps, input.arrivalCpsEma)
   const baseCps = clamp(trackedCps, config.minCps, config.maxFlushCps)
   const targetLagChars = input.inputActive
@@ -298,45 +293,43 @@ export function computeRevealStep(config: StreamSmoothingPresetConfig, input: Re
 
 export interface UseSmoothStreamContentOptions {
   enabled?: boolean
-  /** The producer has completed; drain queued text without live backpressure. */
+  /** 生产者已完成；在不施加实时背压的情况下排空已排队文本。 */
   inputComplete?: boolean
   preset?: StreamSmoothingPreset
-  /** Performance guard veto: while true, reveal commits are held back. */
+  /** 性能守卫否决：为 true 时暂停执行显示 commit。 */
   shouldHoldBack?: (() => boolean) | undefined
   /**
-   * Fixed reveal rate in chars/s. When set, the reveal runs at this steady
-   * pace while the input streams (instead of tracking the arrival rate) and
-   * drains an inferred idle backlog at {@link SETTLE_DRAIN_MULTIPLIER}.
-   * Explicit producer completion still uses the bounded completion drain.
+   * 固定显示速率，单位 chars/s。设置后，输入流式到达期间会以该恒定节奏显示
+   * （而非跟踪到达速率），并以 {@link SETTLE_DRAIN_MULTIPLIER} 排空推断出的
+   * 空闲 backlog。显式的生产者完成仍使用有界完成排空。
    */
   steadyCps?: number | undefined
   /**
-   * Seed for the arrival-rate EMA. When omitted, the preset's `defaultCps`
-   * is used. The live rate then tracks observed arrival; this is not a cap.
+   * 到达速率 EMA 的种子值。省略时使用预设的 `defaultCps`。
+   * 实时速率随后跟踪观测到的到达情况；这并非上限。
    */
   defaultCps?: number | undefined
-  /** Opt-in plain-text catch-up above this backlog; does not bypass offscreen holds. */
+  /** 针对超过该 backlog 的纯文本按需启用追赶；不会绕过离屏挂起。 */
   maxLiveLagChars?: number | undefined
-  /** Written each commit with the live arrival-rate EMA for the follow lerp. */
+  /** 每次 commit 时写入实时到达速率 EMA，供 follow lerp 使用。 */
   speedCpsRef?: { current: number } | undefined
-  /** Cumulative code points that have actually committed to the display. */
+  /** 已真正 commit 到显示的累计 code point 数。 */
   revealedCharsRef?: { current: number } | undefined
   /**
-   * Called synchronously after each reveal commit lands in the DOM, so the
-   * conversation follower can re-run its geometry inside the same task and
-   * no intermediate (grown-but-uncompensated) frame can reach a paint.
+   * 每次显示 commit 落入 DOM 后同步调用，使对话跟随逻辑能在同一个 task 内
+   * 重新计算几何位置，从而没有任何中间态（已增长但未补偿）的帧能进入 paint。
    */
   onRevealCommit?: (() => void) | undefined
-  /** Live multiplier from the follow spring when safe visual lag is filling. */
+  /** 当安全视觉滞后正在填充时，由 follow spring 提供的实时倍率。 */
   revealScaleRef?: { current: number } | undefined
 }
 
 /**
- * Smooth a chunked content stream into a reveal-paced display string.
+ * 将分块的内容流平滑成按显示节奏推进的展示字符串。
  *
- * @param content - The full accumulated input so far.
- * @param options - Preset, guard, and steady-rate wiring.
- * @returns The displayed content, revealed at the smoothed cadence.
+ * @param content - 目前为止累计的完整输入。
+ * @param options - 预设、守卫与恒定速率的相关接线。
+ * @returns 按平滑节奏逐步显示的内容。
  */
 export function useSmoothStreamContent(
   content: string,
@@ -356,11 +349,11 @@ export function useSmoothStreamContent(
 ): string {
   const config = PRESET_CONFIG[preset]
   const seedCps = defaultCps ?? config.defaultCps
-  // A fast provider can fill the first Host render with a large batch. Start
-  // an enabled stream behind that batch so it still enters the reveal queue;
-  // disabled (settled/history) content must remain immediate.
-  // useRef arguments are evaluated on EVERY render. Do not repeatedly spread
-  // and count a 100k-character settled/hidden thought just to ignore the result.
+  // 快速的 provider 可能在首次 Host 渲染时填满一大批内容。让启用状态的流
+  // 从这批内容之后起步，以使其仍进入显示队列；
+  // 禁用（已结束/历史）的内容则必须保持立即显示。
+  // useRef 的参数在每次渲染时都会求值。不要为了丢弃结果而反复展开并计数
+  // 一个 10 万字符的已结束/隐藏 thinking。
   const initialRef = useRef<{ content: string, count: number } | null>(null)
   if (initialRef.current === null) {
     const initialContent = enabled ? '' : content
@@ -372,8 +365,8 @@ export function useSmoothStreamContent(
   const displayedContentRef = useRef(initial.content)
   const displayedCountRef = useRef(initial.count)
   const targetContentRef = useRef(initial.content)
-  // Keep code points only for unread text, not a second array of every
-  // historical thought. Counts remain absolute for the follower contract.
+  // 仅为未读取的文本保留 code point，而不是再为每个历史 thinking 保留一个数组。
+  // 计数仍保持绝对量，以满足跟随方的约定。
   const targetCharsRef = useRef<string[]>([])
   const targetBaseCountRef = useRef(initial.count)
   const targetCountRef = useRef(initial.count)
@@ -447,16 +440,15 @@ export function useSmoothStreamContent(
     [seedCps, stopFrameLoop],
   )
 
-  // Producer completion used to publish the accumulated source in one commit
-  // here. That single commit is a visible teleport whenever a fast stream
-  // ends with standing backlog — hundreds of chars become thousands of px in
-  // one frame, exactly the end-of-render jerk this plugin fights. The frame
-  // loop's producer-complete branch already drains the queue at a bounded
-  // constant velocity (computeCompletionDrain), which finishes near its
-  // configured deadline and glides every px through the spring. Nothing is left
-  // "typing" after the Agent stops; the tail just closes at drain speed.
+  // 生产者完成时，过去会在这里用一次 commit 发布累计的源内容。
+  // 当快速流在仍有 backlog 的情况下结束时，这一次 commit 就是肉眼可见的瞬移——
+  // 数百字符在一帧内变成数千 px，正是本插件要对抗的渲染末尾抖动。
+  // 帧循环的 producer-complete 分支已经以有界恒定速度排空队列
+  // （computeCompletionDrain），会在接近其配置截止时间处结束，
+  // 并让每一个 px 都经过 spring 滑行。Agent 停止后不会残留任何“打字”动作；
+  // 尾部只是以排空速度收拢。
   //
-  // Non-append-only edits and disabled streams still sync immediately below.
+  // 非追加式编辑和已禁用的流仍会在下方立即同步。
 
   const startFrameLoop = useCallback(() => {
     if (rafRef.current !== null) return
@@ -486,9 +478,8 @@ export function useSmoothStreamContent(
 
       const frameIntervalMs = Math.max(0, now - lastFrameTsRef.current)
       const dtSeconds = Math.max(0.001, Math.min(frameIntervalMs / 1000, 0.12))
-      // How much time this frame may reveal *for*: bounded by the visual
-      // interval so an overrun cannot compound. Ramps that genuinely depend on
-      // elapsed time keep the real dtSeconds.
+      // 本帧可用于显示的时间量：以视觉间隔为界，避免超时叠加放大。
+      // 真正依赖耗时的斜率仍使用真实的 dtSeconds。
       const growthMs = Math.max(1, Math.min(frameIntervalMs, REVEAL_MAX_GROWTH_MS))
       lastFrameTsRef.current = now
 
@@ -503,9 +494,8 @@ export function useSmoothStreamContent(
       let revealSpeedCps: number
       let nextQueueDebt = 0
       if (producerComplete) {
-        // Completion uses one bounded target velocity rather than the
-        // backlog-pressure curve. The latter changes speed as the queue
-        // shrinks and visibly kicks the final wrapped lines.
+        // 完成阶段使用单一有界目标速度，而不是 backlog 压力曲线。
+        // 后者会随队列缩短而改变速度，并让最后换行的几行出现可见顿挫。
         const previousCps = lastDrainCpsRef.current > 0
           ? lastDrainCpsRef.current
           : Math.max(config.minCps, emaCpsRef.current)
@@ -551,10 +541,9 @@ export function useSmoothStreamContent(
         nextQueueDebt = step.debt
       }
 
-      // Plain-text thinking must keep up with fast providers even when the
-      // normal aesthetic cap (600 cps) is below the incoming rate. Catch up in
-      // bounded frame slices; normal Markdown and explicit steady rates retain
-      // their existing cadence. A hold veto below still wins.
+      // 纯文本 thinking 即使在常规美学上限（600 cps）低于到达速率时，
+      // 也必须跟上快速的 provider。以有界帧切片追上；
+      // 常规 Markdown 与显式恒定速率保持原有节奏。下方的 hold 否决依然优先。
       if (!producerComplete && steadyCps === undefined && maxLiveLagChars !== undefined) {
         const recovery = computeLiveBacklogStep(
           backlog, growthMs, queueDebtRef.current, rawArrivalCpsRef.current, maxLiveLagChars,
@@ -575,9 +564,8 @@ export function useSmoothStreamContent(
         producerComplete,
       })
 
-      // Performance guard: while degraded and the reply is offscreen, skip
-      // the DOM commit — the backlog keeps accumulating and flushes when the
-      // guard clears or the reply scrolls into view.
+      // 性能守卫：当性能下降且回复在屏幕外时，跳过 DOM commit——
+      // backlog 会持续累积，并在守卫解除或回复滚入视口时再冲出。
       if (holdBackRef.current?.() === true) {
         rafRef.current = requestAnimationFrame(tick)
         return
@@ -609,8 +597,7 @@ export function useSmoothStreamContent(
       reportHotPath('reveal.commit', performance.now() - revealStart)
       reportHotPath('reveal.chars', revealChars)
       reportHotPath('reveal.displayedLen', displayedCountRef.current)
-      // Compact amortized, rather than retaining already-visible characters
-      // for the entire lifetime of a long reasoning block.
+      // 以摊销方式压缩，而不是在整个长 reasoning 块的生命周期内保留已可见字符。
       const consumed = displayedCountRef.current - targetBaseCountRef.current
       if (displayedCountRef.current === targetCount) {
         targetCharsRef.current = []
@@ -626,8 +613,8 @@ export function useSmoothStreamContent(
     rafRef.current = requestAnimationFrame(tick)
   }, [config, seedCps, stopFrameLoop, steadyCps, maxLiveLagChars])
 
-  // Run AFTER the commit's DOM mutations, before paint: the follower's
-  // same-task correction hook.
+  // 在 commit 的 DOM 变更之后、paint 之前运行：
+  // 即跟随方的同 task 校正钩子。
   useLayoutEffect(() => {
     const revealedCharsOut = revealedCharsOutRef.current
     if (revealedCharsOut !== undefined) revealedCharsOut.current = displayedCountRef.current
@@ -675,8 +662,8 @@ export function useSmoothStreamContent(
     const deltaChars = targetCountRef.current - lastInputCountRef.current
     const deltaMs = Math.max(1, now - lastInputTsRef.current)
 
-    // Skip the first sample: lastInputTs starts at 0, so the interval would
-    // be "time since page load" (or 1ms under fake timers) and poison the EMA.
+    // 跳过第一次采样：lastInputTs 从 0 开始，该间隔会是
+    // “页面加载至今的时间”（或在 fake timers 下为 1ms），从而污染 EMA。
     if (hadSample && deltaChars > 0) {
       const instantCps = (deltaChars * 1000) / deltaMs
       const normalizedInstantCps = clamp(instantCps, config.minCps, config.maxFlushCps * 3)

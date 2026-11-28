@@ -2,26 +2,25 @@ import { INPUT_SELECTOR, fieldOf, isSupportedField, type CursorField } from './s
 import { disposeCursorGeometry, measurePosition } from './smoothCursorGeometry.ts'
 
 /*---------------------------------------------------------------------------------------------
- * Cursor transition and smooth-blink CSS adapted from Microsoft VS Code.
+ * 光标过渡与平滑闪烁的 CSS 改编自 Microsoft VS Code。
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License. See LICENSE.vscode.txt for the full notice.
  * Upstream: 552fd8b5632f28c0fe244251c61ab603b76ca644
  *--------------------------------------------------------------------------------------------*/
 
 /*
- * The caret is a fixed overlay drawn at the measured text position.
- * Movement follows VS Code's viewCursors.css approach: a native 80ms CSS
- * transition (default `ease`), rather than a fixed fraction per JS frame.
- * The browser retargets an interrupted transition from its actual painted
- * position; typing never builds up a queue of stale destinations, and the
- * duration does not depend on display refresh rate.
+ * 光标是按实测文本位置绘制的固定定位覆盖层。
+ * 其移动沿用 VS Code viewCursors.css 的做法：使用浏览器原生的 80ms CSS
+ * 过渡（默认 `ease`），而不是在每帧 JS 中推进固定比例。
+ * 过渡被打断时，浏览器会从实际已绘制的位置重新设定目标；打字永远不会
+ * 堆积过期的目标位置队列，时长也不依赖显示器刷新率。
  *
- * Reference: microsoft/vscode, src/vs/editor/browser/viewParts/viewCursors/
- * viewCursors.css (MIT, Copyright (c) Microsoft Corporation).
- * Reuse upstream's 80ms easing and pause/resume convention (`none`
- * versus clearing the inline override), including ordinary cross-line moves.
- * Only overlay lifecycle, container scrolling/layout and native IME need DSH
- * adaptation; there is no additional typing-speed or line-distance policy.
+ * 参考：microsoft/vscode, src/vs/editor/browser/viewParts/viewCursors/
+ * viewCursors.css（MIT, Copyright (c) Microsoft Corporation）。
+ * 复用上游的 80ms 缓动与暂停/恢复约定（`none`
+ * 对比清除内联覆盖），包括普通的跨行移动。
+ * 只有覆盖层生命周期、容器滚动/布局与原生 IME 需要 DSH
+ * 适配；不存在额外的打字速度或行距策略。
  */
 
 const STYLE_ID = 'dsh-input-smooth'
@@ -31,10 +30,10 @@ let anchorSequence = 0
 const RUNTIME_KEY = '__dshSmoothInputCursorRuntime__'
 const FOLLOW_QUIET_MS = 500
 
-/** VS Code's short, finite smooth-caret transition; browser owns interpolation. */
+/** VS Code 短暂、有限的平滑光标过渡；插值由浏览器负责。 */
 const CARET_TRANSITION_MS = 80
 
-/** Keep cursor movement separate from upstream's smooth blinking. */
+/** 保持光标移动与上游的平滑闪烁互不干扰。 */
 const CURSOR_OPACITY = 1
 const BLINK_DELAY_MS = 500
 
@@ -54,16 +53,16 @@ interface CaretGeometry {
 }
 
 const CSS = [
-  // 1) Hide the native caret on every supported control.
+  // 1) 在所有受支持的控件上隐藏原生光标。
   `${INPUT_SELECTOR}{caret-color:transparent!important}`,
-  // 2) IME keeps the native editor/selection for candidate placement, but can
-  //    use the same smooth overlay. Restore native paint only if measurement
-  //    fails; caret-color alone never moves the actual composition selection.
+  // 2) IME 保留原生编辑器/选区以放置候选框，但也可以
+  //    使用同一套平滑覆盖层。仅在测量失败时恢复原生绘制；
+  //    单靠 caret-color 永远不会移动真正的组合选区。
   `${INPUT_SELECTOR.split(',').map(selector => `${selector}[${NATIVE_FALLBACK_ATTRIBUTE}]`).join(',')}{caret-color:auto!important}`,
   '[data-composer-card] textarea::placeholder,[data-question-key] input[type=text]::placeholder{transition:opacity .2s ease}',
   '[data-composer-card] textarea:focus::placeholder,[data-question-key] input[type=text]:focus::placeholder{opacity:.4}',
-  // 3) Upstream smooth movement and blinking, with plugin-scoped names. Native
-  //    visibility/IME handoff must hide immediately, not fade a second caret.
+  // 3) 上游的平滑移动与闪烁，改用插件作用域内的类名。原生
+  //    可见性/IME 交接必须立即隐藏，而不是让第二个光标淡出。
   `.${CURSOR_CLASS}{position:fixed;left:0;top:0;pointer-events:none;z-index:2147483647;width:2px;height:1.2em;background:var(--dsw-alias-brand-primary,#4f6ef7);border-radius:1px;opacity:${CURSOR_OPACITY};will-change:translate;transition:translate ${CARET_TRANSITION_MS}ms}`,
   `.${CURSOR_CLASS}.dsh-hidden{opacity:0!important;transition:none!important}`,
   `.${CURSOR_CLASS}.dsh-moving{animation:none;opacity:${CURSOR_OPACITY}}`,
@@ -110,8 +109,8 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
     releaseAnchor()
     const value = field.style.getPropertyValue('anchor-name')
     const priority = field.style.getPropertyPriority('anchor-name')
-    // Do not hide an anchor supplied by Host CSS while this field is focused.
-    // Removing our inline declaration later restores that stylesheet naturally.
+    // 本字段获得焦点时，不要遮蔽 Host CSS 提供的 anchor。
+    // 稍后移除我们的内联声明，该样式表即可自然恢复。
     const prior = value.trim() || getComputedStyle(field).getPropertyValue('anchor-name').trim()
     const applied = prior.startsWith('--') && window.CSS.supports('anchor-name', prior)
       ? `${prior}, ${anchorName}` : anchorName
@@ -139,10 +138,10 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
   let lastMotionAt: number | undefined
   let lastBox: DOMRect | undefined
   let measuredBox: DOMRect | undefined
-  /** Last measured caret position, in viewport coordinates. */
+  /** 最近一次测量的光标位置，使用视口坐标。 */
   let target: CaretGeometry | undefined
-  /** Latest CSS destination (not the browser's interpolated painted position).
-   * Local to the carrier with native anchors, viewport coordinates otherwise. */
+  /** 最新的 CSS 目标位置（不是浏览器插值后的实际绘制位置）。
+   * 使用原生 anchor 时相对于 carrier，否则使用视口坐标。 */
   let renderedTarget: CaretGeometry | undefined
   let measuredScrollLeft = 0
   let measuredScrollTop = 0
@@ -176,15 +175,15 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
 
   const writeCursor = (geometry: CaretGeometry, animate = false): void => {
     if (!cursor) return
-    // Unlike a JS chase loop, CSS interrupted transitions start at the currently
-    // painted position, including when another input arrives before 80ms elapses.
+    // 与 JS 追逐循环不同，CSS 过渡被打断时会从当前已绘制的位置开始，
+    // 包括在 80ms 结束前又收到另一次输入的情况。
     cursor.style.transitionProperty = animate ? '' : 'none'
     cursor.style.translate = `${geometry.x}px ${geometry.y}px`
     cursor.style.width = `${geometry.width}px`
     cursor.style.height = `${geometry.height}px`
   }
 
-  /** Map a viewport position into the overlay's own coordinate space. */
+  /** 将视口位置映射到覆盖层自身的坐标空间。 */
   const toStyleSpace = (position: CaretGeometry, box: DOMRect): CaretGeometry => anchorSupported
     ? { x: position.x - box.left, y: position.y - box.top, width: position.width, height: position.height }
     : { x: position.x, y: position.y, width: position.width, height: position.height }
@@ -195,7 +194,7 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
     cursor?.classList.remove('dsh-smooth-blink')
   }
 
-  /** Restore the upstream smooth blink after typing/navigation has stopped. */
+  /** 打字/导航停止后，恢复上游的平滑闪烁。 */
   const queueBlinking = (): void => {
     if (reducedMotion || options.blink === false) return
     stopBlinking()
@@ -215,8 +214,8 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
     queueBlinking()
   }
 
-  // No CE text traversal: node identity matters even at equal offsets. Pending
-  // mutation records are drained synchronously before deciding whether to read.
+  // 不遍历 contenteditable 文本：即使偏移量相同，节点身份仍然重要。待处理的
+  // mutation 记录会在决定是否读取之前被同步清空。
   const changed = (field: CursorField, checkScroll = false): boolean => {
     if (mutations?.takeRecords().length) revision++
     let next: unknown[]
@@ -278,8 +277,8 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
       && Math.abs(target.y + carryY - positionGeometry.y) < 0.05
       && target.width === positionGeometry.width && target.height === positionGeometry.height
     if (same && !snap && !scrolled && !resized && !caret.classList.contains('dsh-hidden')) {
-      // Do not rewrite an unchanged destination: that would cancel an in-flight
-      // browser transition while unrelated key/selection events arrive.
+      // 不要重写未变化的目标位置：否则在无关的按键/选区事件到来时，
+      // 会取消正在进行的浏览器过渡。
       if (carryX || carryY) {
         target = positionGeometry
         renderedTarget = toStyleSpace(positionGeometry, box)
@@ -296,7 +295,7 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
     measuredBox = box
     caret.classList.remove('dsh-hidden')
     markMoving()
-    // The target is set once. CSS, not per-frame JS writes, owns interpolation.
+    // 目标位置只设置一次。插值由 CSS 负责，而不是每帧的 JS 写入。
     writeCursor(renderedTarget, animate)
     snap = false
   }
@@ -315,7 +314,7 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
       return
     }
     const contentChanged = changed(field)
-    // Native anchoring carries position-only motion without any JS rect reads.
+    // 原生 anchor 承接纯位置移动，无需任何 JS rect 读取。
     const box = anchorSupported && !dirty && !contentChanged && lastBox ? lastBox : field.getBoundingClientRect()
     const moved = !lastBox || box.left !== lastBox.left || box.top !== lastBox.top
       || box.width !== lastBox.width || box.height !== lastBox.height
@@ -327,15 +326,15 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
     if (!anchorSupported && target && measuredBox && cursor) {
       const x = box.left - measuredBox.left
       const y = box.top - measuredBox.top
-      // Upstream's `all` also includes transform. This transform carries the
-      // container, not the text caret, so it must never acquire an 80ms lag.
+      // 上游的 `all` 也包含 transform。这里的 transform 承载的是
+      // 容器而非文本光标，因此绝不能带上 80ms 延迟。
       if (x || y) cursor.style.transitionProperty = 'none'
       cursor.style.transform = x || y ? `translate3d(${Number(x.toFixed(10))}px, ${Number(y.toFixed(10))}px, 0)` : ''
       cursor.classList.toggle('dsh-tracking', !!(x || y))
     }
     lastBox = box
     if (cursor?.classList.contains('dsh-jump') && !snap) {
-      // Class is diagnostic only; no CSS transition depends on it.
+      // 该类仅用于诊断；没有任何 CSS 过渡依赖它。
       cursor.dataset.clearJump = 'true'
     }
     const quiet = lastMotionAt !== undefined && time - lastMotionAt < FOLLOW_QUIET_MS
@@ -405,9 +404,9 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
   const onCompositionStart = (event: Event): void => {
     const field = fieldOf(event.target)
     if (!field) return
-    // Keep the real editor and its selection untouched: they still own the
-    // composition text and native candidate-window placement. Only caret paint
-    // is replaced, so preedit updates can use the same transition as typing.
+    // 保持真实编辑器及其选区不变：它们仍负责组合文本
+    // 与原生候选窗口的定位。这里只替换光标的绘制，
+    // 因此 preedit 更新可以使用与打字相同的过渡。
     activateField(field)
     clearComposition()
     composingField = field
@@ -418,11 +417,11 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
   const onCompositionEnd = (event: Event): void => {
     if (!composingField || (event.target !== composingField
       && !(event.target instanceof Node && composingField.contains(event.target)))) return
-    // Eligibility may change before compositionend (readonly, disabled, native
-    // opt-out). Match the original field identity so its state cannot get stuck.
+    // 可用性可能在 compositionend 之前发生变化（readonly、disabled、原生
+    // opt-out）。以原始字段身份为准，避免其状态卡死。
     clearComposition()
-    // The committed glyph can have a different width from its pinyin preedit.
-    // Retarget from the currently painted caret; never hide/snap at commit.
+    // 上屏字形的宽度可能与其拼音 preedit 不同。
+    // 从当前已绘制的光标重新设定目标；提交时绝不隐藏或跳变。
     if (activeField && isSupportedField(activeField)) activateField(activeField)
     else {
       activeField = undefined
@@ -440,9 +439,9 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
     cursor?.classList.add('dsh-moving')
   }
   motionQuery?.addEventListener?.('change', onMotionChange)
-  // ResizeObserver also notifies on observe(), even without a size change.
-  // Remeasure, but let the actual box comparison decide whether to snap so an
-  // initial/duplicate notification cannot cancel an ordinary typing transition.
+  // ResizeObserver 在 observe() 时也会通知，即使尺寸没有变化。
+  // 这里重新测量，但由真实的 box 比较决定是否跳变，这样初始/重复的
+  // 通知就不会取消普通的打字过渡。
   if (typeof ResizeObserver !== 'undefined') fieldResizeObserver = new ResizeObserver(onAnyChange)
   document.addEventListener('focus', onFocus, true)
   document.addEventListener('blur', onBlur, true)

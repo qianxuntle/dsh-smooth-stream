@@ -1,4 +1,4 @@
-/** Bounded structural and rendering metadata, without conversation text. */
+/** 有界的结构与渲染元数据，不包含对话文本。 */
 export interface RuntimeDiagnostics {
   at: number
   wallpaper?: { active: boolean; fluidReady: boolean; fishReady: boolean }

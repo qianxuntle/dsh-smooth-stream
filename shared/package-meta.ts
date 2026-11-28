@@ -1,4 +1,4 @@
-/** Host-only package metadata. The package manifest remains the source of truth. */
+/** 仅供 Host 使用的包元数据。package manifest 仍是唯一事实来源。 */
 
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -10,9 +10,9 @@ interface PackageManifest {
 }
 
 function packageManifestPath(): string {
-  // Production loads this Node entry from its installed file. Vite's test
-  // transform instead supplies an http URL, where the project manifest is the
-  // closest equivalent source of truth.
+  // 生产环境从安装文件中加载这个 Node 入口。Vite 的测试
+  // 转换则提供 http URL，此时项目 manifest 是最接近的
+  // 等价事实来源。
   try {
     let directory = dirname(fileURLToPath(import.meta.url))
     while (dirname(directory) !== directory) {
@@ -24,8 +24,8 @@ function packageManifestPath(): string {
       directory = dirname(directory)
     }
   } catch {
-    // Fall through to the project root when a browser-oriented test transform
-    // has replaced import.meta.url with a non-file URL.
+    // 当面向浏览器的测试转换把 import.meta.url 替换为非文件 URL 时，
+    // 回退到项目根目录。
   }
   return join(process.cwd(), 'package.json')
 }
@@ -42,5 +42,5 @@ function readRequiredString(field: keyof PackageManifest): string {
 
 export const STREAM_PACKAGE_NAME = 'dsh-smooth-stream'
 
-/** Version of the code currently loaded by the Host, read from its manifest. */
+/** Host 当前加载的代码版本，读取自其 manifest。 */
 export const STREAM_PACKAGE_VERSION = readRequiredString('version')

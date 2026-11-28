@@ -1,14 +1,13 @@
 /**
- * Kernel compatibility for the client store engine.
+ * 客户端 store 引擎的内核兼容层。
  *
- * DSH 0.1.2 split the snapshot store out of `@deepseek-ai/dsh-client-runtime`
- * into a bare `@deepseek-ai/dsh-client-store` module-table seed, while ≤ 0.1.1
- * kernels keep it on the client-runtime client face. The client module table
- * only answers what the booting kernel actually ships, so the face must be
- * probed at runtime: a static require of either specifier kills the whole
- * loader tree on the other generation (issue #17: a top-level
- * `require("@deepseek-ai/dsh-client-runtime/client")` took down the web UI on
- * DSH Desktop 2.0.4 / kernel 0.1.2-alpha.1).
+ * DSH 0.1.2 把快照 store 从 `@deepseek-ai/dsh-client-runtime` 拆成独立的
+ * `@deepseek-ai/dsh-client-store` 模块表种子，而 ≤ 0.1.1 的内核仍把它放在
+ * client-runtime 的 client 面上。客户端模块表只应答启动内核实际提供的模块，
+ * 因此必须在运行时探测这个面：对任一说明符做静态 require，都会在另一代内核上
+ * 弄垮整棵加载器树（issue #17：顶层
+ * `require("@deepseek-ai/dsh-client-runtime/client")` 让 DSH Desktop 2.0.4 /
+ * kernel 0.1.2-alpha.1 上的 Web UI 直接崩溃）。
  */
 
 type ClientRuntimeClient = typeof import('@deepseek-ai/dsh-client-runtime/client')
@@ -46,9 +45,8 @@ function fallbackSnapshotStore<T extends object>(init: T): SnapshotStoreLike<T> 
 }
 
 /**
- * Runtime require: the module-loader factory scopes its own resolver over the
- * booting kernel's table; under Node (vitest) there is no global require, so
- * fall back to `createRequire`.
+ * 运行时 require：模块加载器工厂把自己的解析器作用域限定在启动内核的模块表上；
+ * 在 Node（vitest）下没有全局 require，因此回退到 `createRequire`。
  */
 function pickRequire(): NodeRequire | null {
   if (typeof require === 'function') {
@@ -75,19 +73,19 @@ try {
   const req = pickRequire()
   if (req !== null) {
     try {
-      // 0.1.2+ seeds the split store package directly into the module table.
+      // 0.1.2+ 会把拆分出的 store 包直接种入模块表。
       clientStore = req('@deepseek-ai/dsh-client-store') as ClientRuntimeClient
     } catch {
       try {
-        // ≤ 0.1.1 owns the store engine on the client-runtime client face.
+        // ≤ 0.1.1 把 store 引擎放在 client-runtime 的 client 面上。
         clientStore = req('@deepseek-ai/dsh-client-runtime/client') as ClientRuntimeClient
       } catch {
-        // Fallback below
+        // 见下方回退
       }
     }
   }
 } catch {
-  // Fallback below
+  // 见下方回退
 }
 
 export interface SnapshotStore<T> {

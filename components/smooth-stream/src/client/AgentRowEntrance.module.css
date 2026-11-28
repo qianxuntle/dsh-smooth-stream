@@ -1,8 +1,8 @@
 /*
- * Opaque Agent rows (tools, retries, context, etc.) cannot reuse the
- * assistant's character queue. This is a single compositor-friendly reveal:
- * the row arrives with a short rise/fade and a left-to-right mask, echoing the
- * assistant's reading cadence without re-typing status text or countdowns.
+ * 不透明的 Agent 行（工具、重试、上下文等）无法复用
+ * assistant 的逐字符队列。这里采用单次、对合成器友好的揭示动画：
+ * 该行以轻微的上升/淡入加左到右遮罩出现，呼应
+ * assistant 的阅读节奏，而不重新逐字打印状态文本或倒计时。
  */
 .surface {
   min-width: 0;
