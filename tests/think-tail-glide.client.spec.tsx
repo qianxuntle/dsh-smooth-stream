@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import {
+  THINK_TAIL_MAX_GLIDE_PX,
   THINK_TAIL_SETTLE_PX,
   THINK_TAIL_VELOCITY_TAU_MS,
   thinkTailFrame,
@@ -141,6 +142,11 @@ it('glides a wrap, but lands a mount that starts behind the tail', () => {
   expect(thinkTailGlides(LINE_PX, VIEWPORT_PX)).toBe(true)
   // A mount or restore several viewports back is not motion to animate.
   expect(thinkTailGlides(4000, VIEWPORT_PX)).toBe(false)
+  // A fast provider can append several lines in one commit; that burst must
+  // land immediately instead of leaving the newest text below the box while
+  // the glide catches up.
+  expect(thinkTailGlides(200, VIEWPORT_PX)).toBe(false)
+  expect(thinkTailGlides(THINK_TAIL_MAX_GLIDE_PX, VIEWPORT_PX)).toBe(true)
   // Degenerate geometry never starts a glide.
   expect(thinkTailGlides(LINE_PX, 0)).toBe(false)
   expect(thinkTailGlides(0, VIEWPORT_PX)).toBe(false)

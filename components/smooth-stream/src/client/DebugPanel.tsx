@@ -6,6 +6,7 @@ import { IconClose, IconCode, IconCopy, IconQuestion, IconRefreshSmall } from '.
 import { Tooltip, writeClipboard } from './primitives-compat.tsx'
 import type { StreamDebugTuning } from '../settings.ts'
 import type { DebugPanelFace, DebugRuntimeState, FollowTerminalPhase } from './debugRuntime.ts'
+import { debugRuntime } from './debugRuntime.ts'
 import type { NS } from './locales.ts'
 import css from './DebugPanel.module.css'
 
@@ -156,9 +157,18 @@ export function DebugPanel(props: DebugPanelProps) {
     ? '-'
     : `${String(metrics.streamDisplayedChars)} / ${String(metrics.streamTargetChars)}`
   const copyDiagnostics = async () => {
+    // The frame budget belongs to the window this panel lives in, so the
+    // copied payload carries the measured per-frame split and the count of
+    // layout-forcing DOM reads — the two numbers that say WHERE a slow frame
+    // went, without a profiler.
+    const snapshot = debugRuntime.diagnosticsSnapshot()
     const accepted = await writeClipboard(JSON.stringify({
       tuning: state.tuning,
       metrics: state.metrics,
+      summary: snapshot.summary,
+      frameWork: snapshot.frameWork,
+      hotPath: snapshot.hotPath,
+      domReads: snapshot.domReads,
     }, null, 2))
     if (accepted) setCopied(true)
   }

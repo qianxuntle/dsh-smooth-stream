@@ -7,6 +7,44 @@ export const FLOW_OLDER_ATTRIBUTE = 'data-dsh-smooth-flow-older'
 const VISIBLE_PATTERN = /:not\(\[hidden\]\):not\(\.([\w-]+):is\(:empty,\s*:has\(>\s*\[data-slot="conversation\.chat\.node"\]:empty\)\)\)/g
 const VISIBLE_SELECTOR = `[${FLOW_VISIBLE_ATTRIBUTE}]`.repeat(4)
 
+/**
+ * Let the browser skip the rows that are scrolled out of view.
+ *
+ * A long conversation keeps every row in the document, and the answer grows
+ * on every reveal commit — so each frame re-lays-out the whole transcript.
+ * Measured in the real app, the frame was ~17ms of work with the plugin's
+ * own clock doing 0.01ms of it: the cost was the browser walking ~19k
+ * nodes, almost all of them far above the viewport.
+ *
+ * `content-visibility: auto` skips the layout, paint and style of the
+ * off-screen rows and keeps their size, so the scrollbar and the scroll
+ * position stay exactly as they were. `auto <size>` lets the browser
+ * remember a row's real height once it has been rendered, so nothing
+ * shifts as the conversation grows.
+ */
+const FLOW_ROW_SHEET_ID = 'dsh-smooth-stream/flow-rows'
+const FLOW_ROW_STYLE = `
+[data-chat-flow] > *,
+${FLOW_SLOT} > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+`
+
+function installFlowRowContainment(): () => void {
+  if (typeof document === 'undefined') return () => {}
+  const existing = document.querySelector<HTMLStyleElement>(
+    `style[data-plugin-css="${FLOW_ROW_SHEET_ID}"]`,
+  )
+  if (existing !== null) return () => {}
+  const style = document.createElement('style')
+  style.dataset.plugin = 'dsh-smooth-output'
+  style.dataset.pluginCss = FLOW_ROW_SHEET_ID
+  style.textContent = FLOW_ROW_STYLE
+  document.head.appendChild(style)
+  return () => { style.remove() }
+}
+
 interface FlowClasses {
   column: string
   row: string
@@ -20,6 +58,7 @@ interface FlowRule {
 
 export function installChatFlowStyleIsolation(): () => void {
   if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return () => {}
+  const removeContainment = installFlowRowContainment()
   const patches = new Map<CSSStyleRule, FlowRule>()
   const classes = new Map<string, FlowClasses>()
   const owned = new Map<Element, Map<string, string | null>>()
@@ -147,6 +186,7 @@ export function installChatFlowStyleIsolation(): () => void {
   })
   return () => {
     observer.disconnect()
+    removeContainment()
     for (const [rule, patch] of patches) {
       if (rule.selectorText === patch.replacement) rule.selectorText = patch.original
     }

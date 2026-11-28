@@ -29,8 +29,21 @@ export const THINK_TAIL_VELOCITY_TAU_MS = 250
  * Deliberately slow: a fast proportional term chases each 1-line quantum at a
  * visible per-frame step, which is the burst this module exists to avoid. The
  * feed-forward carries the motion; this only stops error from accumulating.
+ * Bursts larger than {@link THINK_TAIL_MAX_GLIDE_PX} snap instead of being
+ * chased by this term, so fast providers do not accumulate a visible lag.
  */
 export const THINK_TAIL_CORRECTION_TAU_MS = 300
+
+/**
+ * Largest gap a glide may animate instead of snapping.
+ *
+ * A steady reveal wraps about one line at a time, and the feed-forward glides
+ * that continuously. A burst can add many lines in one commit; animating all
+ * of them lets the newest text sit several screens below the box while the
+ * scroll catches up. Anything beyond roughly a line and a half is a mount-like
+ * jump, not motion to animate, so it lands immediately.
+ */
+export const THINK_TAIL_MAX_GLIDE_PX = 32
 
 /** A stalled or resumed frame must not integrate seconds of growth at once. */
 export const THINK_TAIL_MAX_STEP_MS = 250
@@ -73,7 +86,7 @@ export interface ThinkTailFrame {
 export function thinkTailGlides(remaining: number, viewport: number): boolean {
   if (!Number.isFinite(remaining) || remaining <= THINK_TAIL_SETTLE_PX) return false
   if (!Number.isFinite(viewport) || viewport <= 0) return false
-  return remaining <= viewport * 3
+  return remaining <= THINK_TAIL_MAX_GLIDE_PX
 }
 
 /**

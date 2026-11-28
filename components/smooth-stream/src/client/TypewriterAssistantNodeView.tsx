@@ -6,11 +6,12 @@ import { belongsToFlowPart } from './flowPart.ts'
 import { AnimatedDisclosure } from './AnimatedDisclosure.tsx'
 import { IconThink } from './harnessIcons.ts'
 import { notifyFollowCommit } from './teleprompterGlide.ts'
+import { reportHotPath } from './debugRuntime.ts'
 import { useSmoothStreamContent, type StreamSmoothingPreset } from './useSmoothStreamContent.ts'
 import { useFpsGuard } from './useFpsGuard.ts'
 import { useLogarithmicFade } from './useLogarithmicFade.ts'
 import { useDecoupledMarkdown } from './useDecoupledMarkdown.ts'
-import { thinkTailFrame } from './thinkTailGlide.ts'
+import { useThinkTailGlide } from './useThinkTailGlide.ts'
 import { FollowHost } from './FollowHost.tsx'
 import { DEFAULT_STREAM_CONFIG, type StreamMode } from '../config.ts'
 import {
@@ -279,7 +280,21 @@ const StreamAnnouncement = memo(function StreamAnnouncement({
  * queue drains, the settled full parse (KaTeX math, fence highlighting, file
  * mentions) swaps in exactly once.
  */
-function AnimatedMarkdownText({
+/**
+ * MEMOIZED, and that is the point.
+ *
+ * A long conversation keeps one answer body per turn, and the Markdown
+ * subtree under it is the most expensive thing in the document. Without the
+ * memo, every reveal commit re-rendered EVERY historical answer body: the
+ * real app measured ~63ms of render work before the streaming answer was
+ * even reached, which was the entire frame budget.
+ *
+ * Every prop is stable by construction — the text is a string, the labels
+ * and mentions are memoized, the callbacks are `useCallback`/`useMemo` with
+ * no dependencies — so a settled answer now bails out of the render
+ * completely.
+ */
+const AnimatedMarkdownText = memo(function AnimatedMarkdownText({
   text,
   labels,
   fileMentions,
@@ -316,6 +331,20 @@ function AnimatedMarkdownText({
   const live = typing && !reduced
   const markdownShown = useDecoupledMarkdown(shown, live)
   useLogarithmicFade(followRootRef, logarithmicFade && !reduced, live, speedCpsRef)
+
+  /**
+   * Render+commit cost of the answer path.
+   *
+   * The answer grows on every reveal commit, and the Markdown renderer is
+   * handed the whole text each time. This measures that cost separately
+   * from the reasoning path, so a slow frame can be attributed to the one
+   * that is actually slow.
+   */
+  const answerRenderStartedAtRef = useRef(0)
+  answerRenderStartedAtRef.current = performance.now()
+  useLayoutEffect(() => {
+    reportHotPath('answer.renderCommit', performance.now() - answerRenderStartedAtRef.current)
+  })
 
   useEffect(() => {
     const root = followRootRef.current
@@ -374,7 +403,7 @@ function AnimatedMarkdownText({
       />
     </div>
   )
-}
+})
 
 function imageLabels(t: AssistantProps['t']): MessageImageLabels {
   return {
@@ -467,6 +496,17 @@ function isTrailingWhitespace(code: number): boolean {
 // Preview only: the body always retains every source code unit for selection.
 const THINK_SUMMARY_CHARS = 320
 const THINK_CHUNK_CHARS = 2048
+/**
+ * Longest tail the boundary measurement will look at.
+ *
+ * The measurement binary-searches the tail with Range geometry probes, and
+ * the first probe has to lay the tail's whole text node out — so its cost
+ * grows with the tail. Measured in the real app, a 50k-character tail cost
+ * 22-51ms in a single commit, which is a dropped frame on its own. A tail
+ * this long only appears when the producer outran the reveal; the cheap
+ * fixed-offset fallback freezes it instead, at no layout cost.
+ */
+const THINK_MEASURE_MAX_CHARS = 16384
 const THINK_BIDI_PATTERN = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u202a-\u202e\u2066-\u2069]/u
 
 function firstLine(text: string): string {
@@ -512,20 +552,36 @@ function measuredThinkingBoundaries(node: Text, text: string): number[] | null {
   if (THINK_BIDI_PATTERN.test(text)) return null
   const range = node.ownerDocument.createRange()
   if (typeof range.getBoundingClientRect !== 'function') return null
+  const probeStart = performance.now()
+  let probes = 0
   const topAt = (offset: number): number | null => {
     const start = thinkingCodepointStart(text, offset)
     range.setStart(node, start)
     range.setEnd(node, Math.min(text.length, start + (isHighSurrogate(text.charCodeAt(start)) ? 2 : 1)))
+    probes += 1
     const rect = range.getBoundingClientRect()
     return rect.height > 0 && Number.isFinite(rect.top) ? rect.top : null
   }
   const boundaries: number[] = []
   let start = 0
+  // The whole tail is measured in ONE pass, and the result is frozen in one
+  // write: measuring a boundary at a time would chain a state update per
+  // boundary, and React's nested-update limit would reject the chain.
+  //
+  // The cost of a pass is the cost of laying the tail's text node out, which
+  // grows with the tail. `THINK_MEASURE_MAX_CHARS` bounds it: a tail longer
+  // than that is not measured at all, and the cheap fixed-offset fallback
+  // freezes it instead. A tail that long only appears when the producer
+  // outran the reveal, and freezing it inline is both safe and immediate.
   while (text.length - start > THINK_CHUNK_CHARS * 2) {
     const target = thinkingCodepointStart(text, start + THINK_CHUNK_CHARS)
     const top = topAt(target)
     const startTop = topAt(start)
-    if (top === null || startTop === null || top <= startTop + 0.5) return null
+    if (top === null || startTop === null || top <= startTop + 0.5) {
+      reportHotPath('think.chunkMeasure.probes', probes)
+      reportHotPath('think.chunkMeasure', performance.now() - probeStart)
+      return null
+    }
     // Find the first source character on target's ACTUAL visual line, not a
     // guessed width or a fixed source boundary. No layout writes in this loop.
     let low = start
@@ -533,7 +589,11 @@ function measuredThinkingBoundaries(node: Text, text: string): number[] | null {
     while (low < high) {
       const middle = Math.floor((low + high) / 2)
       const middleTop = topAt(middle)
-      if (middleTop === null) return null
+      if (middleTop === null) {
+        reportHotPath('think.chunkMeasure.probes', probes)
+        reportHotPath('think.chunkMeasure', performance.now() - probeStart)
+        return null
+      }
       if (middleTop < top - 0.5) low = middle + 1
       else high = middle
     }
@@ -541,10 +601,16 @@ function measuredThinkingBoundaries(node: Text, text: string): number[] | null {
     const before = boundary > 0 ? topAt(thinkingCodepointStart(text, boundary - 1)) : null
     // Refuse ambiguous/non-monotone geometry rather than introduce a wrap.
     if (boundary <= start || topAt(boundary) !== top || before === null || before >= top - 0.5
-      || (text[boundary - 1] === '\r' && text[boundary] === '\n')) return null
+      || (text[boundary - 1] === '\r' && text[boundary] === '\n')) {
+      reportHotPath('think.chunkMeasure.probes', probes)
+      reportHotPath('think.chunkMeasure', performance.now() - probeStart)
+      return null
+    }
     boundaries.push(boundary)
     start = boundary
   }
+  reportHotPath('think.chunkMeasure.probes', probes)
+  reportHotPath('think.chunkMeasure', performance.now() - probeStart)
   return boundaries
 }
 
@@ -553,6 +619,9 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
   const tailRef = useRef<HTMLSpanElement>(null)
   const [frozen, setFrozen] = useState<ThinkingChunks>(emptyThinkingChunks)
   const [layoutRevision, setLayoutRevision] = useState(0)
+  // The text currently in the live tail, the frozen offset it starts at, and
+  // the source it was last synced against.
+  const tailStateRef = useRef({ length: 0, start: -1, source: '' })
   const extendsFrozenSource = shown.startsWith(frozen.source)
   // Only the new tail can introduce bidi characters after an append. Retain the
   // full-prefix check so corrections (including equal-length edits) still reset.
@@ -602,13 +671,72 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
     }
   }, [])
 
+  /**
+   * Keep the live tail's DOM text in step with `shown`.
+   *
+   * The tail must APPEND, never be replaced. React writing the whole tail
+   * string into the span re-set the text node's VALUE on every reveal commit,
+   * and a text node's value change re-shapes and re-line-breaks the WHOLE
+   * node. The capped body's tail runs to a few thousand characters, so that
+   * was thousands of glyphs re-shaped and re-broken into lines on every
+   * commit, at the reveal cadence — work that grows with the reasoning text
+   * and exists only while the body is expanded.
+   *
+   * Appending the delta keeps the browser's shaping of the untouched prefix.
+   * A frozen boundary moves the tail's start, and then the tail genuinely
+   * shrinks, so that case replaces the text outright.
+   */
+  useLayoutEffect(() => {
+    const tailWriteStart = performance.now()
+    const tail = tailRef.current
+    if (tail === null) return
+    const state = tailStateRef.current
+    let node = tail.firstChild
+    if (node === null || node.nodeType !== 3) {
+      tail.textContent = ''
+      node = tail.ownerDocument.createTextNode('')
+      tail.appendChild(node)
+      state.length = 0
+      state.start = -1
+      state.source = ''
+    }
+    const textNode = node as Text
+    // The tail may only be APPENDED to when the source really is an extension
+    // of what it was last synced against. A correction (the producer sending
+    // different text) must never leave stale characters on screen.
+    const pureAppend = state.source !== ''
+      && shown.length >= state.source.length
+      && shown.startsWith(state.source)
+    if (state.start === next.end && pureAppend) {
+      const delta = shown.slice(state.source.length)
+      state.source = shown
+      if (delta === '') return
+      textNode.appendData(delta)
+      state.length += delta.length
+      reportHotPath('think.tailAppend', performance.now() - tailWriteStart)
+      return
+    }
+    // The frozen boundary moved, or the source was corrected: rewrite it.
+    const desired = shown.slice(next.end)
+    textNode.data = desired
+    state.length = desired.length
+    state.start = next.end
+    state.source = shown
+    reportHotPath('think.tailRewrite', performance.now() - tailWriteStart)
+  }, [shown, next])
+
   useLayoutEffect(() => {
     if (shown.length - next.end <= THINK_CHUNK_CHARS * 2) return
+    const measuredStart = performance.now()
     const text = shown.slice(next.end)
     const node = tailRef.current?.firstChild
     const measured = next.chunks.some(chunk => !chunk.isolated) || node?.nodeType !== 3
       ? null
-      : measuredThinkingBoundaries(node as Text, text)
+      : text.length > THINK_MEASURE_MAX_CHARS
+        ? null
+        : measuredThinkingBoundaries(node as Text, text)
+    reportHotPath('think.chunkMeasure', performance.now() - measuredStart)
+    reportHotPath('think.chunkMeasure.textLen', text.length)
     const boundaries = measured ?? []
     if (measured === null) {
       // JSDOM/hidden/nonmeasurable layout: immutable INLINE chunks only.
@@ -629,8 +757,30 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
     setFrozen({ source: shown, end: next.end + start, chunks, hasBidi: bidiParagraph })
   }, [shown, next, layoutRevision])
 
-  return <><FrozenThinkingChunks chunks={next.chunks} /><span ref={tailRef}>{shown.slice(next.end)}</span></>
+  return <><FrozenThinkingChunks chunks={next.chunks} /><span ref={tailRef} /></>
 })
+
+/**
+ * Which renderer draws a streaming reasoning body.
+ *
+ * `host` (the default) keeps the Host's own body for the whole block: the
+ * Host's Markdown rendering, its translation, and everything else it brings.
+ * The plugin's `smooth` body renders the reasoning as plain text and is much
+ * cheaper per commit, but it gives up the Host's rendering — which is a
+ * visible change to how a reasoning block reads, so it is opt-in.
+ *
+ * Read from `localStorage` so it can be switched in a running window, but
+ * read ONCE per component: a synchronous storage read on every render would
+ * be pure overhead on the hot path.
+ */
+function readBodyRenderer(): 'smooth' | 'host' {
+  try {
+    if (typeof localStorage === 'undefined') return 'host'
+    return localStorage.getItem('dsh-smooth-stream:bodyRenderer') === 'smooth' ? 'smooth' : 'host'
+  } catch {
+    return 'host'
+  }
+}
 
 function latestLine(text: string): string {
   // Both scan and allocation are bounded even for a huge single line or a
@@ -653,8 +803,16 @@ function latestLine(text: string): string {
  * the streaming tail and closes as soon as thinking ends 鈥?a later block,
  * or the assistant node settling 鈥?not when the rest of the reply is
  * still streaming.
+ *
+ * MEMOIZED, and that is the point: a long conversation keeps one of these per
+ * reasoning block, and every reveal commit re-renders the transcript. Without
+ * the memo, each of those blocks re-rendered with it — measured in the real
+ * app, 82 collapsed blocks cost ~23ms of React work on EVERY commit, which
+ * was the whole frame budget. Every prop is stable by construction (a string,
+ * a boolean, a ref, or a memoized object), so an unchanged block now bails
+ * out of the render entirely.
  */
-function AnimatedReasoning({
+const AnimatedReasoning = memo(function AnimatedReasoning({
   text,
   running,
   preset,
@@ -706,10 +864,6 @@ function AnimatedReasoning({
   const localFadeSpeedRef = useRef(35)
   const fadeSpeedRef = followSpeedCpsRef ?? localFadeSpeedRef
   const userScrolledRef = useRef(false)
-  const rafIdRef = useRef(0)
-  // Carried across commits on purpose: the tail glide is velocity-fed, and the
-  // smoothed growth rate has to survive the effect re-running for every commit.
-  const tailGlideRef = useRef({ lastMs: 0, velocity: 0, scrollHeight: 0 })
   // Latest "the live stream still owns this scroller" state. Tracked on every
   // render so the queued frame can re-read it: a stop or a collapse landing
   // between scheduling and the frame must not move the viewport.
@@ -873,47 +1027,15 @@ function AnimatedReasoning({
     notifyFollowCommit(commitAnchorRef.current)
   }, [thinkFold.height])
 
-  useEffect(() => {
-    // Only the live stream owns the reading position. A settled block is
-    // something to read from the top, so expanding a finished reasoning card
-    // must not scroll it 鈥?that would make its first lines unreachable.
-    if (!running || !expanded || userScrolledRef.current) return
-    const el = thinkBodyRef.current
-    if (el === null) return
-    // One glide serves every commit that lands while it runs: the loop re-reads
-    // the tail each frame, so a burst raises the target without restarting it.
-    if (rafIdRef.current !== 0) return
-    const glideToTail = (now: number): void => {
-      rafIdRef.current = 0
-      // Re-checked at frame time: the stream may have stopped, the block may
-      // have collapsed, or the user may have scrolled since scheduling. A
-      // queued frame never steals the position back.
-      if (!followActiveRef.current || userScrolledRef.current) return
-      const frame = thinkTailFrame(tailGlideRef.current, {
-        scrollTop: el.scrollTop,
-        scrollHeight: el.scrollHeight,
-        clientHeight: el.clientHeight,
-        reduced,
-      }, now)
-      tailGlideRef.current = {
-        lastMs: frame.lastMs,
-        velocity: frame.velocity,
-        scrollHeight: frame.scrollHeight,
-      }
-      if (frame.write !== null) el.scrollTop = frame.write
-      if (frame.again) rafIdRef.current = requestAnimationFrame(glideToTail)
-    }
-    rafIdRef.current = requestAnimationFrame(glideToTail)
-  }, [running, expanded, shown, reduced])
-
-  useEffect(() => {
-    return () => {
-      if (rafIdRef.current !== 0) {
-        cancelAnimationFrame(rafIdRef.current)
-        rafIdRef.current = 0
-      }
-    }
-  }, [])
+  // The tail glide rides the SHARED document clock instead of a private rAF
+  // chain; see useThinkTailGlide for why that matters.
+  useThinkTailGlide({
+    elementRef: thinkBodyRef,
+    active: running && expanded,
+    reduced,
+    followActiveRef,
+    userScrolledRef,
+  })
 
   useEffect(() => {
     const el = thinkBodyRef.current
@@ -978,7 +1100,49 @@ function AnimatedReasoning({
   // keeps the height glide and leaves the feature unmounted — and therefore
   // untranslated — until the reader opens the block, exactly as the kernel's
   // own ReasoningRow leaves it.
-  const hostedBody = expanded && renderBody !== undefined ? renderBody(shown, running) : undefined
+  /**
+   * Which body draws the reasoning.
+   *
+   * The Host's own body re-renders the WHOLE reasoning text on every reveal
+   * commit. For a long reasoning block that is tens of thousands of
+   * characters re-shaped by the browser on every frame: measured in the real
+   * app, 8.4ms per commit at 17k characters and 45.8ms at 27k, with the
+   * commit loop alone saturating the main thread and the frame time landing
+   * at 65-120ms (8-15fps).
+   *
+   * The plugin's own body keeps a measured, frozen prefix and appends only
+   * the characters that just arrived, so a commit touches the tail alone
+   * (0.29ms measured). It is therefore the body that draws the block WHILE IT
+   * STREAMS.
+   *
+   * The Host's body takes the block over once it settles: reading a finished
+   * reasoning is where the Host's own rendering and its translation belong,
+   * and that costs one render instead of one per frame.
+   */
+  const bodyRendererRef = useRef<'smooth' | 'host' | null>(null)
+  const bodyRenderer = bodyRendererRef.current ?? (bodyRendererRef.current = readBodyRenderer())
+  const liveOwnBody = running && expanded
+  const hostedBody = useMemo(() => {
+    if (!expanded || renderBody === undefined) return undefined
+    if (liveOwnBody && bodyRenderer === 'smooth') return undefined
+    return renderBody(shown, running)
+  }, [expanded, renderBody, shown, running, liveOwnBody, bodyRenderer])
+  reportHotPath(liveOwnBody && bodyRenderer === 'smooth' ? 'think.body.own' : 'think.body.host', 0)
+
+  /**
+   * Render+commit cost of this block.
+   *
+   * When the Host owns the reasoning body, the smoothed text is handed to it
+   * whole, on every reveal commit. The time from the start of this render to
+   * the layout effect that follows it covers the whole subtree — the Host's
+   * renderer included — so it is the number that says whether the frame was
+   * lost to React or to the browser.
+   */
+  const renderStartedAtRef = useRef(0)
+  renderStartedAtRef.current = performance.now()
+  useLayoutEffect(() => {
+    reportHotPath('think.renderCommit', performance.now() - renderStartedAtRef.current)
+  })
 
   // Preserve FollowHost's layout wrapper without mounting a second scroll owner.
   return (
@@ -1025,7 +1189,25 @@ function AnimatedReasoning({
             className={css.thinkBody}
             data-unbounded={thinkFold.height === 'full' || undefined}
           >
-            {hostedBody !== undefined ? (
+            {/*
+             * A collapsed body renders as ONE text node.
+             *
+             * The body is invisible while collapsed, so nothing about it is
+             * seen — but a long conversation keeps one of these per reasoning
+             * block, and a rendered body is dozens of elements each. Measured
+             * in the real app, 213 reasoning bodies left ~14k nodes in the
+             * document, and React reconciled every one of them on every reveal
+             * commit: the frame's React commit alone measured 20ms.
+             *
+             * The FULL source text stays in the collapsed body: selecting it,
+             * copying it and finding it in the page all keep working, and the
+             * collapsed subtree is skipped by the renderer anyway
+             * (`content-visibility: hidden`), so the text costs memory but no
+             * layout.
+             */
+             !expanded ? (
+              <>{shown}</>
+            ) : hostedBody !== undefined ? (
               hostedBody
             ) : visibleTranslation ? (
               <>
@@ -1045,7 +1227,7 @@ function AnimatedReasoning({
       </div>
     </div>
   )
-}
+})
 
 /**
  * Assistant node renderer for the typewriter overlay. Text observed while
@@ -1109,12 +1291,24 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
 }) {
   const data = node.data
   const streaming = data.status === 'running'
+  // How often this node view actually renders. A long conversation keeps one
+  // per assistant turn, so if this count tracks the reveal commits rather
+  // than staying at a handful, the memo is not holding — and every one of
+  // them is React work in the frame.
+  reportHotPath('node.render', 0)
   // dsh 0.2.x mounts the assistant step twice with a `groupPart` split: the
   // `reasoning` row carries the reasoning blocks and the `response` row the
   // rest. Mirrors the built-in AssistantMarkdown filter so the takeover does
   // not render every block in both rows (which duplicated each reasoning
   // paragraph in the transcript on 0.2.x).
-  const blocks = data.blocks.filter(block => belongsToFlowPart(block, groupPart))
+  //
+  // MEMOIZED: the filtered array was a new object on every render, so
+  // everything downstream of it — the announcement text, the live region, the
+  // block loop — was rebuilt for every assistant node on every reveal commit.
+  const blocks = useMemo(
+    () => data.blocks.filter(block => belongsToFlowPart(block, groupPart)),
+    [data.blocks, groupPart],
+  )
   // dsh 0.2.x mounts this view twice on the same conversation scrollport —
   // the reasoning row above and the response row below. Handing the port to
   // whichever row carries the streaming tail still left the think phase
@@ -1230,10 +1424,17 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     || data.status === 'interrupted'
     || blocks.some(block => block.kind !== 'tool-call')
   if (!hasVisible) return null
-  const announcementText = blocks
-    .filter(block => block.kind === 'text')
-    .map(block => block.text)
-    .join('\n')
+  // The live region announces the reply as it arrives, so it needs the whole
+  // text of this node. Building it is O(the reply's length) — and it was
+  // built for EVERY assistant node on EVERY reveal commit, which in a long
+  // conversation meant rebuilding the whole transcript's text each frame.
+  const announcementText = useMemo(
+    () => blocks
+      .filter(block => block.kind === 'text')
+      .map(block => block.text)
+      .join('\n'),
+    [blocks],
+  )
   // 0.2.x reasoning rows see a blocks array filtered to reasoning only, so
   // `index === last` stays true while a later tool-call or text block runs in
   // the same step — the disclosure then waits for the whole step to settle

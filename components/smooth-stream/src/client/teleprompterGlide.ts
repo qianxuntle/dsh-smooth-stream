@@ -2449,6 +2449,16 @@ export function useConversationFollow(
           // querySelector per child) for a list that had not moved. The list is
           // validated against the flow's children on every read, and a real
           // child-list transaction is caught by the flow observer below.
+          //
+          // While the live follow loop owns the port, the frame loop corrects
+          // the SAME geometry every frame: the tail row grows on every reveal
+          // commit, so this observer fired on every one of them and ran a
+          // second full measure+apply cycle for a result the frame loop was
+          // about to produce anyway. Two of the three reads that forced a
+          // synchronous layout per frame came from here. The completion
+          // cascade (the reply has stopped, the frame loop is gone) still
+          // needs this correction, so it keeps running there.
+          if (activeRef.current) return
           restoreBeforePaint()
         })
         resize.observe(port)
@@ -2470,10 +2480,17 @@ export function useConversationFollow(
             // a 1200-row transcript paid three O(all rows) DOM walks inside the
             // frame budget (~5.6ms/frame on the 1200-row harness) for a list
             // that had not moved.
-            if (records.some(record => record.target === flow
-              && (record.addedNodes.length > 0 || record.removedNodes.length > 0))) {
-              invalidateSurfaceCache(port)
-            }
+            //
+            // The correction follows the same rule. A reveal commit already
+            // corrects through the follow-commit subscription, in the same task
+            // as the DOM mutation, so running it again from this observer
+            // measured and re-applied the port a second time for a port whose
+            // geometry had not moved in between. Only a real structural
+            // transaction (a row added, removed or replaced) needs its own
+            // pre-paint correction.
+            if (!records.some(record => record.target === flow
+              && (record.addedNodes.length > 0 || record.removedNodes.length > 0))) return
+            invalidateSurfaceCache(port)
             restoreBeforePaint()
           })
           mutations.observe(flow, { childList: true, subtree: true })

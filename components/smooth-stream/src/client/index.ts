@@ -308,6 +308,30 @@ class SettingsCell {
 }
 
 /**
+ * Where the live performance beacon should POST, if anywhere.
+ *
+ * The beacon is a measurement tool: it streams the renderer's own frame
+ * budget to a local collector on the same machine, which is how the desktop
+ * app can be measured at all — a headless harness cannot reproduce the
+ * user's frame budget. It points at the collector this repository ships
+ * (`scripts/perf-beacon-collector.mjs`); when that collector is not running
+ * the POST simply fails and nothing happens. Set the key to `off` to silence
+ * it entirely.
+ */
+function readBeaconUrl(): string | null {
+  const fallback = 'http://127.0.0.1:8899/beacon'
+  try {
+    if (typeof localStorage === 'undefined') return fallback
+    const url = localStorage.getItem('dsh-smooth-stream:beacon')
+    if (url === null) return fallback
+    if (url === '' || url === 'off') return null
+    return url
+  } catch {
+    return fallback
+  }
+}
+
+/**
  * Register the typewriter renderer after the conversation package declares the
  * keyed Chat node seat. A lower priority shadows the built-in assistant row;
  * every other keyed renderer is wrapped in place so Context, commands, Tool
@@ -322,6 +346,14 @@ export function apply(ctx: ClientContext): void {
   const config = readBootConfig()
   const settings = new SettingsCell()
   ctx.effect(() => debugRuntime.exposeDiagnostics(), 'dsh-smooth-output: background diagnostics access')
+  // Live performance beacon: the renderer reports its own frame budget to a
+  // local collector so the real desktop app can be measured, instead of a
+  // headless harness that cannot reproduce the user's frame budget.
+  ctx.effect(() => {
+    const url = readBeaconUrl()
+    if (url === null) return () => {}
+    return debugRuntime.ensureBeacon(url)
+  }, 'dsh-smooth-output: performance beacon')
   const useControlScroll = (): boolean => useSyncExternalStore(
     settings.subscribe,
     () => settings.getSnapshot().controlScroll,

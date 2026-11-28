@@ -15,7 +15,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DEFAULT_STREAM_DEBUG_TUNING, type StreamDebugTuning } from '../settings.ts'
-import { debugRuntime } from './debugRuntime.ts'
+import { debugRuntime, reportHotPath } from './debugRuntime.ts'
 
 export type StreamSmoothingPreset = 'realtime' | 'balanced' | 'silky'
 
@@ -592,10 +592,10 @@ export function useSmoothStreamContent(
         rafRef.current = requestAnimationFrame(tick)
         return
       }
-
       const nextCount = displayedCount + revealChars
       const base = targetBaseCountRef.current
       const segment = targetCharsRef.current.slice(displayedCount - base, nextCount - base).join('')
+      const revealStart = performance.now()
       if (segment) {
         const nextDisplayed = displayedContentRef.current + segment
         displayedContentRef.current = nextDisplayed
@@ -606,6 +606,9 @@ export function useSmoothStreamContent(
         displayedCountRef.current = targetCount
         setDisplayedContent(targetContentRef.current)
       }
+      reportHotPath('reveal.commit', performance.now() - revealStart)
+      reportHotPath('reveal.chars', revealChars)
+      reportHotPath('reveal.displayedLen', displayedCountRef.current)
       // Compact amortized, rather than retaining already-visible characters
       // for the entire lifetime of a long reasoning block.
       const consumed = displayedCountRef.current - targetBaseCountRef.current

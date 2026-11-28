@@ -143,14 +143,31 @@ export class FrameCoordinator {
       for (const task of this.tasks.values()) task.onWrite?.(now)
       if (profiling) {
         const workEnd = performance.now()
+        const readMs = readEnd - workStart
+        const simulateMs = simulateEnd - readEnd
+        const writeMs = workEnd - simulateEnd
+        // The split is kept, not just measured and dropped: it is the only
+        // way to tell a frame that spent its time re-measuring geometry from
+        // one that spent it writing style, and the diagnostics snapshot
+        // surfaces it (`__DSH_SMOOTH_STREAM_DIAGNOSTICS__.snapshot()`).
+        debugRuntime.recordFrameWork(readMs, simulateMs, writeMs, this.tasks.size)
         if (workEnd - workStart >= 8) {
           const name = 'dsh-smooth-output-work'
           performance.measure(name, { start: workStart, end: workEnd, detail: {
-            readMs: readEnd - workStart, simulateMs: simulateEnd - readEnd,
-            writeMs: workEnd - simulateEnd, tasks: this.tasks.size,
+            readMs, simulateMs, writeMs, tasks: this.tasks.size,
           } })
           performance.clearMeasures(name)
         }
+        // The browser's own layout cost.
+        //
+        // The plugin's own work is a rounding error next to it — measured at
+        // 0.01ms against a 12ms frame — so the browser's style and layout
+        // time is the only thing left that can explain a slow frame. Reading
+        // a layout property forces the browser to bring layout up to date, so
+        // the time the read takes IS the layout cost of the current DOM.
+        const layoutStart = performance.now()
+        void document.documentElement.scrollHeight
+        debugRuntime.recordLayoutCost(performance.now() - layoutStart)
       }
 
       // Stay armed while a task is active, while a pending read is owed, or

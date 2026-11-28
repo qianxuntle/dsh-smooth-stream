@@ -158,6 +158,12 @@
    completely. `--dsh-thinking-fade-top` retunes the whole span. */
 .thinkBody:not([data-unbounded])[data-scrolled] {
   --dsh-smooth-stream-think-fade: var(--dsh-thinking-fade-top, 64px);
+  /* Mask the whole box with one gradient. `mask-size` + `no-repeat` looked
+     cheaper, but CSS mask treats everything outside the mask image as
+     transparent: the 64px band hid every line below it while the layout kept
+     the full height, which showed up as a large blank reasoning body. The
+     full-height gradient is opaque below the ramp, so only the top strip
+     actually fades. */
   -webkit-mask-image: linear-gradient(
     to bottom,
     #0000 0,
