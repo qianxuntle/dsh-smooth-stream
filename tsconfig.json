@@ -30,5 +30,8 @@
     "tests/**/*.tsx",
     "tsdown.config.ts",
     "vitest.config.ts"
+  ],
+  "exclude": [
+    "tests/shims/**"
   ]
 }

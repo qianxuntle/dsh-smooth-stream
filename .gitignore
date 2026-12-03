@@ -9,22 +9,14 @@ lib/
 *.log
 
 # Generated outputs and agent-workflow files (not sources)
-repro/bundle.js
-repro/bundle.css
-repro/audit.bundle.js
-repro/audit.bundle.css
-repro/overlap.bundle.js
-repro/overlap.bundle.css
-repro/dot-message.bundle.js
-repro/artifacts/
+/repro/
 .mt-probe.*
 benchmarks/results/
 .workbuddy/
 .gtoffice/
 skills-lock.json
 
-# Local build snapshots and new scratch probes; keep existing tracked tooling.
+# Local build snapshots and scratch probes.
 lib.bak-*/
 .tmp-probe/
 /scratch/
-

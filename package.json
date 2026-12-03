@@ -75,26 +75,13 @@
   },
   "scripts": {
     "benchmark": "node scripts/run-stream-benchmark.mjs",
-    "perf:long": "node scripts/measure-long-transcript.mjs",
-    "perf:think": "node scripts/measure-think.mjs",
-    "verify:think-split": "node scripts/verify-think-split.mjs",
-    "verify:think-uncapped": "node scripts/verify-think-uncapped.mjs",
     "build": "tsdown",
     "dev:watch": "tsdown --watch",
     "host:sync": "pnpm build && node scripts/check-lib-fresh.mjs && pnpm check:externals",
     "check:externals": "node scripts/check-external-exports.mjs && node scripts/check-external-exports.mjs --bundle components/smooth-cursor/lib/client.js && node scripts/check-external-exports.mjs --bundle components/smooth-bubble/lib/client.js",
-    "probe:compat": "node scripts/probe-harness-compat.mjs",
-    "build:repro": "esbuild repro/main.tsx --bundle --format=esm --platform=browser --loader:.css=local-css --alias:@deepseek-ai/dsh-client-runtime=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-runtime/client=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-ui-primitives=./repro/shims/primitives.tsx --outfile=repro/bundle.js",
-    "build:stress": "esbuild repro/stress-120fps.tsx --bundle --format=esm --platform=browser --loader:.css=local-css --alias:@deepseek-ai/dsh-client-runtime=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-runtime/client=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-ui-primitives=./repro/shims/primitives.tsx --outfile=repro/stress-120fps.bundle.js",
-    "stress:120fps": "node scripts/stress-test-120fps.mjs",
-    "test:rebound": "node scripts/verify-y-rebound.mjs",
     "prepare": "tsdown",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json --pretty false",
-    "test:smooth": "node scripts/verify-y-rebound.mjs && node scripts/probe-tailbob.mjs 1200 20 && node scripts/verify-overflow.mjs --runs 3",
-    "verify:plugins-page": "node scripts/verify-plugins-page.mjs",
-    "probe:overlap": "node scripts/probe-overlap.mjs",
-    "probe:stability": "node scripts/verify-follow-stability.mjs"
+    "typecheck": "tsc -p tsconfig.json --pretty false"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
@@ -170,12 +157,10 @@
     "esbuild": "^0.28.2",
     "jsdom": "^26.1.0",
     "lightningcss": "^1.30.1",
-    "playwright-core": "^1.62.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tsdown": "^0.22.2",
     "typescript": "^5.9.2",
-    "unrun": "^0.3.1",
     "vitest": "^4.1.8"
   }
 }

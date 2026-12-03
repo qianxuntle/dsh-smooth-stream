@@ -77,8 +77,6 @@ Verified by local browser-level audit suites:
 
 | Gate | Command | Passing Standard |
 | :--- | :--- | :--- |
-| **Stream Render Audit** | `node scripts/run-render-audit.mjs` | 10/10 clean across 5 streaming patterns; zero regressions |
-| **Overflow & Rebound Gate** | `node scripts/verify-overflow.mjs` | Zero over-scroll, zero bounce under burst load |
 | **Tail Vibration Probe** | `pnpm test` | Single-frame shift $\le 30\text{px}$, 7-frame amplitude $\le 32\text{px}$ |
 
 - Host ESM and browser bundles are built separately; current sizes are whatever `pnpm build` reports. See [How It Works](https://laplace-bit.github.io/dsh-smooth-stream/how-it-works.html) for full benchmarks.
@@ -148,15 +146,13 @@ Open **Plugins → Installed → dsh-smooth-stream** in the Web UI sidebar and u
 
 **Logarithmic fade** (on by default) adapts the tail from 24 to at most 160 graphemes according to reveal speed, fading answers and expanded thinking from 0% opacity over 240ms with a reversed logarithmic curve that stays translucent longer. Text settles even during network pauses. Turning it off preserves text pacing and scrolling. It follows the motion preference and skips code, formulas and thinking summaries. Browsers without text-range highlighting support retain the existing reveal behavior.
 
-For a local preview, run `pnpm build:repro`, serve the repository with `python3 -m http.server 8765 --bind 127.0.0.1`, and open `http://127.0.0.1:8765/repro/index.html?demo=fade`. This uses the real reveal/fade hooks with synthetic rich-text fixtures. Run `node scripts/verify-logarithmic-fade.mjs` to check and record it (Chrome and `pnpm exec playwright-core install ffmpeg` required; override the Chrome path with `CHROME_BIN`). Reports and recordings go to the ignored `repro/artifacts/logarithmic-fade/` directory.
-
 - **Enable smooth streaming** (default on): Toggles custom stream rendering and follow. Disabling instantly falls back to built-in Harness rendering.
 - **Fold behavior**: Per-phase control over how a reasoning block opens and how tall its expanded body grows.
   - **While thinking streams** (expanded by default): Open the reasoning body as it arrives; collapsed leaves it shut until opened by hand.
   - **After it settles** (collapsed by default): Keep the reasoning readable once it stops, or fold it back to its one-line summary.
   - **Expanded height** (limited by default): Limited keeps the body inside its own 300px scroll box; full lets it grow to its whole height and hands scrolling to the conversation.
   - **After a turn completes** (follow kernel by default): Whether a finished turn folds its process into the one-line summary. Choosing keep or collapsed applies the chosen state once to the mounted answer row, after the turn has closed and is foldable; a manual fold is left alone while that row stays mounted, and the state is applied again if the row remounts.
-- **Sent-bubble motion**: The first message leaves the composer as a capsule clipped — not scaled — while rising, and opens at its transcript slot; the centered composer glides to the bottom at the same time. In an existing conversation, the measured gap to the composer selects the motion: a nearby bubble contracts in place, while one with room above the composer takes a funnel path. Both visuals scroll with the transcript, avoiding a jump as messages move upward. The visible shape animates only position, rounded clipping, and opacity, avoiding per-frame transcript width changes or flattened corners. DSH retains its colors, background, and message status. The plugin and reduced-motion switches apply. Run `node scripts/probe-dot-message.mjs` for a browser preview and long-transcript frame check.
+- **Sent-bubble motion**: The first message leaves the composer as a capsule clipped — not scaled — while rising, and opens at its transcript slot; the centered composer glides to the bottom at the same time. In an existing conversation, the measured gap to the composer selects the motion: a nearby bubble contracts in place, while one with room above the composer takes a funnel path. Both visuals scroll with the transcript, avoiding a jump as messages move upward. The visible shape animates only position, rounded clipping, and opacity, avoiding per-frame transcript width changes or flattened corners. DSH retains its colors, background, and message status. The plugin and reduced-motion switches apply.
 - **Show render diagnostics** (default off): Opens a live HUD on the right side to inspect FPS, character backlog, spring state, and adjust physical parameters in real time.
 
 Upgrade note: `thinkAutoExpand` remains accepted for old configuration files but no longer affects rendering. If you previously disabled auto-expansion, choose **Collapsed** under **While thinking streams** again after upgrading. Without a new setting, the default is expanded. Once a turn policy has applied to an answer row, changing it preserves that row's current state; later turns or reopening the conversation use the new policy. Turns the kernel forces open remain under kernel control.
