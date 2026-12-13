@@ -36,6 +36,72 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** jsdom has no layout: give a row the height its real DOM would report. */
+function withHeight(row: HTMLElement, height: number): void {
+  vi.spyOn(row, 'getBoundingClientRect').mockReturnValue({ height } as DOMRect)
+}
+
+/** Flush the MutationObserver delivery and the queued containment scan. */
+const settle = (): Promise<void> => new Promise((resolve) => { setTimeout(resolve, 0) })
+
+describe('flow row containment uses measured heights', () => {
+  it('opens containment with the row real height instead of a fixed placeholder', async () => {
+    const { row } = flow()
+    row.setAttribute('data-chat-flow-key', 'measured-row')
+    row.style.contentVisibility = 'visible'
+    withHeight(row, 24)
+    dispose = installChatFlowStyleIsolation()
+    expect(row.style.contentVisibility).toBe('auto')
+    expect(row.style.containIntrinsicSize).toBe('auto 24px')
+  })
+
+  it('leaves unmeasured rows and rows without a stable key in normal flow', async () => {
+    const { row } = flow()
+    withHeight(row, 0)
+    row.setAttribute('data-chat-flow-key', 'zero-height-row')
+    const anonymous = document.createElement('div')
+    row.parentElement!.appendChild(anonymous)
+    dispose = installChatFlowStyleIsolation()
+    await Promise.resolve()
+    expect(row.style.contentVisibility).toBe('')
+    expect(row.style.containIntrinsicSize).toBe('')
+    expect(anonymous.style.contentVisibility).toBe('')
+  })
+
+  it('re-measures rows appended later and restores inline styles on dispose', async () => {
+    dispose = installChatFlowStyleIsolation()
+    const { row } = flow()
+    row.setAttribute('data-chat-flow-key', 'appended-row')
+    withHeight(row, 240)
+    await settle()
+    expect(row.style.contentVisibility).toBe('auto')
+    expect(row.style.containIntrinsicSize).toBe('auto 240px')
+    dispose?.()
+    dispose = undefined
+    expect(row.style.contentVisibility).toBe('')
+    expect(row.style.containIntrinsicSize).toBe('')
+  })
+
+  it('keeps the intrinsic size in sync with later height changes', async () => {
+    const callbacks: ResizeObserverCallback[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) { this.callback = callback }
+      observe(): void { callbacks.push(this.callback) }
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+    const { row } = flow()
+    row.setAttribute('data-chat-flow-key', 'growing-row')
+    withHeight(row, 120)
+    dispose = installChatFlowStyleIsolation()
+    expect(row.style.containIntrinsicSize).toBe('auto 120px')
+    withHeight(row, 320)
+    callbacks[0]?.([{ target: row } as unknown as ResizeObserverEntry], {} as ResizeObserver)
+    expect(row.style.containIntrinsicSize).toBe('auto 320px')
+  })
+})
+
 describe('Host chat flow selector isolation', () => {
   it('replaces only the known Host selectors, preserving declarations and specificity', () => {
     const host = sheet()

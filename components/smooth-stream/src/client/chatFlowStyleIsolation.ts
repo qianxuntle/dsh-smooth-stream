@@ -15,31 +15,124 @@ const VISIBLE_SELECTOR = `[${FLOW_VISIBLE_ATTRIBUTE}]`.repeat(4)
  * 的时钟只占 0.01ms：开销来自浏览器遍历约 19k 个节点，而它们几乎全都远在视口
  * 之上。
  *
- * `content-visibility: auto` 会跳过屏幕外行的 layout、paint 和样式计算，同时
- * 保留其尺寸，因此滚动条与滚动位置保持原样。`auto <size>` 让浏览器在行渲染过
- * 一次后记住它的真实高度，于是会话增长时不会有任何跳动。
+ * `content-visibility: auto` 会跳过屏幕外行的 layout、paint 和样式计算。它必须
+ * 带有**准确**的外部尺寸：会话行从 24px 的工具行到上万 px 的 process 组都有，
+ * 任何固定占位（曾经是 `240px`）都会在行首次渲染时把 `scrollHeight` 拉走数千
+ * 像素。切回一个会话时所有行都是重新挂载的，浏览器记不住上一轮尺寸，于是滚轮
+ * 轻微上滚触发的正是这批占位被纠正，内核的贴底跟随随即把视口拉回底部 —— 用户
+ * 看到的就是「回弹」。
+ *
+ * 因此改为：行依然先按普通文档流排布，接管时先量出真实高度，再以内联的
+ * `contain-intrinsic-size: auto <实测>` 打开回避；未量到（或高度为 0）的行保持
+ * 普通排布。高度只会在行可见时变化，用 `ResizeObserver` 同步更新。
  */
-const FLOW_ROW_SHEET_ID = 'dsh-smooth-stream/flow-rows'
-const FLOW_ROW_STYLE = `
-[data-chat-flow] > *,
-${FLOW_SLOT} > * {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 240px;
+const FLOW_CONTAINERS = `[data-chat-flow], ${FLOW_SLOT}`
+const ROW_KEY_ATTRIBUTES = ['data-chat-flow-key', 'data-chat-node-key', 'data-chat-anchor-key'] as const
+/** 行高按稳定 key 记忆；同一页面内切换会话后仍然可用。 */
+const knownRowHeights = new Map<string, number>()
+/** 已接管的行，保存覆盖前的内联值以便卸载时还原。 */
+const adoptedRows = new Map<HTMLElement, { contentVisibility: string, containIntrinsicSize: string }>()
+
+/** 行的稳定身份；没有可用 key 的行不参与回避。 */
+function rowKeyOf(row: Element): string | null {
+  for (const attribute of ROW_KEY_ATTRIBUTES) {
+    const value = row.getAttribute(attribute)
+    if (value !== null && value !== '') return `${attribute}:${value}`
+  }
+  return null
 }
-`
+
+/** 当前文档里所有候选行（flow 列与 flow 槽的直接子元素）。 */
+function flowRows(): HTMLElement[] {
+  const rows = new Set<HTMLElement>()
+  for (const container of document.querySelectorAll(FLOW_CONTAINERS)) {
+    for (const child of container.children) {
+      if (child instanceof HTMLElement) rows.add(child)
+    }
+  }
+  return [...rows]
+}
 
 function installFlowRowContainment(): () => void {
-  if (typeof document === 'undefined') return () => {}
-  const existing = document.querySelector<HTMLStyleElement>(
-    `style[data-plugin-css="${FLOW_ROW_SHEET_ID}"]`,
-  )
-  if (existing !== null) return () => {}
-  const style = document.createElement('style')
-  style.dataset.plugin = 'dsh-smooth-output'
-  style.dataset.pluginCss = FLOW_ROW_SHEET_ID
-  style.textContent = FLOW_ROW_STYLE
-  document.head.appendChild(style)
-  return () => { style.remove() }
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return () => {}
+  let scheduled = false
+  let observer: MutationObserver | undefined
+  const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const row = entry.target
+      if (!(row instanceof HTMLElement) || !adoptedRows.has(row)) continue
+      const height = row.getBoundingClientRect().height
+      if (height <= 0) continue
+      const key = rowKeyOf(row)
+      if (key === null) continue
+      const rounded = Math.round(height)
+      if (knownRowHeights.get(key) === rounded) continue
+      knownRowHeights.set(key, rounded)
+      row.style.containIntrinsicSize = `auto ${rounded}px`
+    }
+  })
+
+  const forget = (row: HTMLElement): void => {
+    const original = adoptedRows.get(row)
+    if (original === undefined) return
+    adoptedRows.delete(row)
+    resize?.unobserve(row)
+    if (!row.isConnected) return
+    if (row.style.contentVisibility === 'auto') row.style.contentVisibility = original.contentVisibility
+    if (row.style.containIntrinsicSize !== '') row.style.containIntrinsicSize = original.containIntrinsicSize
+  }
+
+  /**
+   * 先测量后接管：读取与写入分成两趟，整批只付一次 layout。
+   * 已经接管过的行跳过（高度由 ResizeObserver 维护）。
+   */
+  const scan = (): void => {
+    scheduled = false
+    const pending: Array<{ row: HTMLElement, key: string, height: number }> = []
+    for (const [row] of adoptedRows) if (!row.isConnected) forget(row)
+    for (const row of flowRows()) {
+      if (adoptedRows.has(row)) continue
+      const key = rowKeyOf(row)
+      if (key === null) continue
+      pending.push({ row, key, height: Math.round(row.getBoundingClientRect().height) })
+    }
+    for (const { row, key, height } of pending) {
+      if (height <= 0) continue
+      if (!adoptedRows.has(row)) {
+        adoptedRows.set(row, {
+          contentVisibility: row.style.contentVisibility,
+          containIntrinsicSize: row.style.containIntrinsicSize,
+        })
+      }
+      knownRowHeights.set(key, height)
+      row.style.containIntrinsicSize = `auto ${height}px`
+      row.style.contentVisibility = 'auto'
+      resize?.observe(row)
+    }
+  }
+
+  const schedule = (): void => {
+    if (scheduled) return
+    scheduled = true
+    queueMicrotask(scan)
+  }
+
+  observer = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.addedNodes.length > 0 || record.removedNodes.length > 0) {
+        schedule()
+        return
+      }
+    }
+  })
+  observer.observe(document.documentElement, { childList: true, subtree: true })
+  scan()
+  return () => {
+    observer?.disconnect()
+    observer = undefined
+    resize?.disconnect()
+    for (const row of [...adoptedRows.keys()]) forget(row)
+  }
 }
 
 interface FlowClasses {
