@@ -1,6 +1,6 @@
 {
   "name": "dsh-smooth-bubble",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "private": true,
   "description": "Independent continuous bubble animation from composer to message.",
   "type": "module",

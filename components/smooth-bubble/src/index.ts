@@ -74,14 +74,14 @@ export function apply(ctx: Context, config: Config): void {
       if (method === 'performance.read') return { ok: true, value: performanceSnapshot() }
       if (method === 'runtime.write') {
         const parsed = parseRuntimeDiagnostics(payload)
-        if (!diagnosticsEnabled() || parsed === undefined) return { ok: false, error: { code: 'settings-rejected', message: 'Invalid runtime diagnostics', details: {} } }
+        if (!diagnosticsEnabled() || parsed === undefined) return { ok: false, error: { code: 'settings-rejected', message: 'Invalid runtime diagnostics', details: { ns: BUBBLE_ENTRY_ID } } }
         runtime = parsed
         return { ok: true, value: { recorded: true } }
       }
       if (method === 'performance.write') {
         const report = parseBubblePerformance(payload)
         if (!diagnosticsEnabled() || report === undefined) {
-          return { ok: false, error: { code: 'settings-rejected', message: 'Send timing collection is disabled or malformed', details: {} } }
+          return { ok: false, error: { code: 'settings-rejected', message: 'Send timing collection is disabled or malformed', details: { ns: BUBBLE_ENTRY_ID } } }
         }
         reports.push({ ...report, receivedAt: Date.now() })
         if (reports.length > 20) reports.shift()

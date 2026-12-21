@@ -55,7 +55,8 @@ describe('statistics dialog placement', () => {
     const dispose = installAnchorOverlayPlacement()
     const tag = sheet()
     expect(tag).not.toBeNull()
-    expect(tag?.dataset.plugin).toBe('dsh-smooth-stream')
+    expect(tag?.dataset.plugin).toBe('dsh-smooth-output')
+    expect(tag?.dataset.pluginCss).toBe('dsh-smooth-stream/anchor-overlay-placement.css')
     expect(tag?.textContent).toContain('[role="dialog"][style*="position-anchor"]:has([data-session-stats-usage])')
     expect(tag?.textContent).toContain('[role="dialog"][style*="position-anchor"]:has([data-session-stats-details])')
     expect(tag?.textContent).toContain('top: auto !important;')
@@ -142,4 +143,3 @@ describe('statistics dialog placement', () => {
     expect(sheet()).toBeNull()
   })
 })
-

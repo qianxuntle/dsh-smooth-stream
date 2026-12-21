@@ -1,6 +1,6 @@
 {
   "name": "dsh-smooth-stream",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "Independent smooth output, caret, and message bubble components for DeepSeek Harness.",
   "license": "MIT",
   "type": "module",

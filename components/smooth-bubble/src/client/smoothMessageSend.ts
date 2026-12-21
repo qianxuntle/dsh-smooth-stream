@@ -68,6 +68,14 @@ function paintedBubble(row: HTMLElement): HTMLElement | undefined {
     [...element.classList].some(name => name === 'bubble' || name.endsWith('_bubble')))
 }
 
+// A folded chat preview takes its seat immediately. Giving it a flight from
+// the full composer bounds would cover the preview with a much larger card.
+function isFoldedPreview(bubble: HTMLElement): boolean {
+  return bubble.closest('[data-bt-scroll]') !== null
+    && getComputedStyle(bubble).overflowY === 'clip'
+    && bubble.scrollHeight > bubble.clientHeight + 1
+}
+
 function rowsAdded(node: HTMLElement): HTMLElement[] {
   const rows: HTMLElement[] = []
   if (node.matches(ROW_SELECTOR)) rows.push(node)
@@ -489,7 +497,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   }
   const unsubscribe = options.subscribe?.(sync)
   const begin = (bubble: HTMLElement, row: HTMLElement, recent: boolean): FunnelMotion | undefined => {
-    if (!allowed()) return undefined
+    if (!allowed() || isFoldedPreview(bubble)) return undefined
     const start = performance.now()
     const motion = startMotion(bubble, row, done, transcripts, recent ? submittedOrigin : undefined,
       (at, updated) => {
@@ -504,6 +512,10 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   }
   const adopt = (motion: FunnelMotion | undefined, bubble: HTMLElement): void => {
     if (motion === undefined) return
+    if (isFoldedPreview(bubble)) {
+      if (motions.has(motion)) motion.stop()
+      return
+    }
     if (!motions.has(motion)) {
       if (allowed()) {
         motion.adopt(bubble)

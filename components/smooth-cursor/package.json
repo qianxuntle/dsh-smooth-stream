@@ -1,6 +1,6 @@
 {
   "name": "dsh-smooth-cursor",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "private": true,
   "description": "Independent smooth caret for the composer, question fields, and editors.",
   "type": "module",

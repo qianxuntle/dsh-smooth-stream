@@ -549,6 +549,17 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject('conversation.chat.node', () => {
     let releaseTakeover: (() => void) | undefined
     let usedSwap = false
+    let disposed = false
+    let syncQueued = false
+
+    const assistantEntries = () => ctx.slots.entries('conversation.chat.node')
+      .filter(entry => entry.options.key === 'assistant-step')
+    const releaseAssistant = (): void => {
+      const release = releaseTakeover
+      releaseTakeover = undefined
+      usedSwap = false
+      release?.()
+    }
 
     const syncTakeover = (): void => {
       // takeover 自行渲染 assistant 文本，因此需要内核的 markdown 渲染器。
@@ -560,10 +571,13 @@ export function apply(ctx: ClientContext): void {
         console.warn('[dsh-smooth-stream] markdown primitive unavailable; leaving assistant rendering to the kernel')
         return
       }
-      if (!settings.takeoverEnabled()) {
-        const release = releaseTakeover
-        releaseTakeover = undefined
-        release?.()
+      const entries = assistantEntries()
+      // DS Bot owns its reply markup and streaming when its conversation is mounted.
+      const botOwnsReply = entries.some(({ component }) =>
+        isWrappableComponent(component) && component.displayName === 'DsBot(AssistantCell)',
+      )
+      if (!settings.takeoverEnabled() || botOwnsReply) {
+        releaseAssistant()
         return
       }
       if (releaseTakeover !== undefined) return
@@ -575,12 +589,8 @@ export function apply(ctx: ClientContext): void {
       // 改为就地替换内置 entry 的 component，与下面其他 keyed 行完全一致；
       // 这样在每个内核世代都能保留原有的 children、locale 和 inject seat。
       // shadow 注册只作为一种回退保留，用于那些没有可替换内置 assistant 行的组合。
-      const builtin = ctx.slots.entries('conversation.chat.node').find(
-        entry => entry.options.key === 'assistant-step'
-          // 排除本插件自身的回退注册（它带有相同的 key），
-          // 以确保候选者始终是内核拥有的行。
-          && entryRegistrant(entry) !== 'dsh-smooth-stream'
-          && entry.component !== configured,
+      const builtin = entries.find(entry =>
+        entryRegistrant(entry) !== 'dsh-smooth-stream' && entry.component !== configured,
       )
       let unshadow: () => void
       if (builtin !== undefined && isWrappableComponent(builtin.component)) {
@@ -610,28 +620,28 @@ export function apply(ctx: ClientContext): void {
       }
     }
 
-    // 如果因内置 assistant 行尚未注册而走了 shadow 回退，
-    // 那么一旦它出现就立即通过就地替换重新接管，
-    // 使 0.2.x 永远不会重复渲染该行。
+    // 等宿主完成会话插槽的增删后，再判断是否需要让出或恢复接管。
     const offSlotChange = ctx.on('slots/changed', (key: string) => {
-      if (key !== 'conversation.chat.node' || usedSwap || releaseTakeover === undefined) return
-      if (!ctx.slots.entries('conversation.chat.node').some(entry => entry.options.key === 'assistant-step'
-        && entryRegistrant(entry) !== 'dsh-smooth-stream')) return
-      if (!settings.takeoverEnabled()) return
-      const release = releaseTakeover
-      releaseTakeover = undefined
-      release()
-      syncTakeover()
+      if (key !== 'conversation.chat.node' || syncQueued) return
+      syncQueued = true
+      queueMicrotask(() => {
+        syncQueued = false
+        if (disposed) return
+        if (!usedSwap && releaseTakeover !== undefined &&
+          assistantEntries().some(entry => entry.component !== configured && isWrappableComponent(entry.component))) {
+          releaseAssistant()
+        }
+        syncTakeover()
+      })
     })
 
     const unsubscribe = settings.subscribe(syncTakeover)
     syncTakeover()
     return () => {
+      disposed = true
       offSlotChange()
       unsubscribe()
-      const release = releaseTakeover
-      releaseTakeover = undefined
-      release?.()
+      releaseAssistant()
     }
   })
 

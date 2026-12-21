@@ -22,7 +22,7 @@
  * 在触发器下方打开。
  */
 const TAG_ID = 'dsh-smooth-stream/anchor-overlay-placement.css'
-const PLUGIN = 'dsh-smooth-stream'
+const PLUGIN = 'dsh-smooth-output'
 const MARGIN = 8
 const VIEWPORT_PAD = 12
 const CANDIDATE = 'body > [role="dialog"][style*="position-anchor"]'
@@ -139,11 +139,11 @@ export function installAnchorOverlayPlacement(): () => void {
   const created = tag === null
   if (tag === null) {
     tag = document.createElement('style')
-    tag.dataset.plugin = PLUGIN
-    tag.dataset.pluginCss = TAG_ID
-    document.head.appendChild(tag)
   }
+  tag.dataset.plugin = PLUGIN
+  tag.dataset.pluginCss = TAG_ID
   tag.textContent = RULE
+  if (created) document.head.appendChild(tag)
   return () => {
     if (!created) return
     tag.remove()
