@@ -484,7 +484,8 @@ function isTrailingWhitespace(code: number): boolean {
 
 // 仅供预览：正文始终保留每个源码 code unit，以便选中复制。
 const THINK_SUMMARY_CHARS = 320
-const THINK_CHUNK_CHARS = 2048
+// 尾部超过两块时按实际行边界冻结，限制每次 appendData 触及的文本量。
+const THINK_CHUNK_CHARS = 256
 /**
  * 边界测量会检查的最长尾部。
  *
@@ -662,9 +663,7 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
    *
    * 尾部必须追加，绝不能被替换。React 把整段尾字符串写入 span，会在每次
    * 揭示 commit 时重设文本节点的 VALUE，而文本节点值的变化会重新整形并
-   * 重新断行整个节点。有上限的正文尾部会达到数千字符，那意味着每次 commit
-   * （按揭示节奏）都有数千个字形被重新整形、重新断行——这些工作随推理文本
-   * 增长，且只在正文展开时存在。
+   * 重新断行整个节点。用小块限制活动尾部长度，避免每次揭示都重排长正文。
    *
    * 追加增量可保留浏览器对未触碰前缀的整形结果。冻结边界会移动尾部的
    * 起点，此时尾部确实缩短，因此该情况直接整体替换文本。
@@ -745,20 +744,17 @@ const ThinkBodyText = memo(function ThinkBodyText({ shown }: { shown: string }) 
 /**
  * 由哪个渲染器绘制流式推理正文。
  *
- * `host`（默认）在整个块期间保留 Host 自己的正文：Host 的 Markdown 渲染、
- * 其翻译，以及它带来的一切。插件的 `smooth` 正文以纯文本渲染推理，每次
- * commit 的开销低得多，但放弃了 Host 的渲染——这会明显改变推理块的阅读
- * 方式，因此需要显式开启。
+ * 生成中默认增量绘制原文，结束后交还 Host 的排版和翻译。
+ * 显式指定 host 时，整个过程保留正文插槽。
  *
  * 从 `localStorage` 读取，以便在运行中的窗口里切换，但每个组件只读一次：
  * 每次渲染都同步读存储纯属热路径上的额外开销。
  */
 function readBodyRenderer(): 'smooth' | 'host' {
   try {
-    if (typeof localStorage === 'undefined') return 'host'
-    return localStorage.getItem('dsh-smooth-stream:bodyRenderer') === 'smooth' ? 'smooth' : 'host'
+    return typeof localStorage !== 'undefined' && localStorage.getItem('dsh-smooth-stream:bodyRenderer') === 'host' ? 'host' : 'smooth'
   } catch {
-    return 'host'
+    return 'smooth'
   }
 }
 
@@ -1027,12 +1023,12 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
     // 消隐，而不是被边界生硬切断。其启用取决于滚动位置：静止时第一行必须
     // 保持完全清晰可读。
     const syncTopFade = () => {
-      if (el.scrollTop > 1) el.dataset.scrolled = ''
-      else delete el.dataset.scrolled
+      const scrolled = el.scrollTop > 1
+      if (scrolled !== el.hasAttribute('data-scrolled')) el.toggleAttribute('data-scrolled', scrolled)
     }
     const onScroll = () => {
-      syncTopFade()
       const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 30
+      syncTopFade()
       if (atBottom) {
         userScrolledRef.current = false
       } else if (isPointerDown) {
@@ -1144,18 +1140,8 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
             data-unbounded={thinkFold.height === 'full' || undefined}
           >
             {/*
-             * 折叠的正文渲染为单个文本节点。
-             *
-             * 折叠时正文不可见，因此其中任何东西都看不到——但长对话中每个
-             * 推理块都会保留一个这样的正文，而一个渲染出来的正文是几十个
-             * 元素。在真实应用中测得，213 个推理正文在文档中留下约 1.4 万
-             * 个节点，而 React 在每次揭示 commit 上都要协调它们的每一个：
-             * 仅该帧的 React commit 就测得 20ms。
-             *
-             * 完整源文本仍保留在折叠正文中：选中、复制以及在页内查找都继续
-             * 可用，而且折叠的子树本来就会被渲染器跳过
-             * （`content-visibility: hidden`），因此该文本只占内存，不占
-             * layout。
+              * 仅在收起动画期间用纯文本维持轨道高度。动画结束后由
+              * AnimatedDisclosure 卸载整个正文，展开时从会话数据恢复。
              */
              !expanded ? (
               <>{shown}</>

@@ -1,11 +1,11 @@
 // AnimatedDisclosure：harness DisclosureRow 的界面外壳（24px 行高、悬停时
 // 预览 chevron、点击整行/Enter/Space 切换），只在一处有意不同 —— 展开后的
-// 主体在折叠时保持挂载，并在 0fr 与 1fr 网格轨道之间做动画，所以展开/折叠
+// 主体仅保留到收起动画结束，并在 0fr 与 1fr 网格轨道之间做动画，所以展开/折叠
 // 是滑行而不是瞬间跳变。harness 原语会在关闭时卸载子元素（`{open &&
 // children}`），插件无法就地改变这一点，因此这个分支镜像了它的 DOM 结构和
 // `data-disclosure-row` 约定：基于行属性的 host 样式和 Think 外壳照常工作。
 
-import { type KeyboardEvent, type ReactNode } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { IconChevronDown } from './harnessIcons.ts'
 import css from './TypewriterAssistantNodeView.module.css'
 
@@ -52,6 +52,27 @@ export function AnimatedDisclosure({
   chevronClassName,
   bodyTransition = true,
 }: AnimatedDisclosureProps) {
+  const track = useRef<HTMLDivElement>(null)
+  const [retainBody, setRetainBody] = useState(open)
+  useEffect(() => {
+    if (open) {
+      setRetainBody(true)
+      return
+    }
+    if (!retainBody) return
+    // 只等待本轨道实际发生的高度过渡；无动画、隐藏行和自动吸附直接卸载。
+    const transition = bodyTransition && track.current?.getAnimations?.().find(animation =>
+      'transitionProperty' in animation && animation.transitionProperty === 'grid-template-rows')
+    if (!transition) {
+      setRetainBody(false)
+      return
+    }
+    let cancelled = false
+    const release = () => { if (!cancelled) setRetainBody(false) }
+    void transition.finished.then(release, release)
+    return () => { cancelled = true }
+  }, [open, bodyTransition, retainBody])
+
   const toggleFromKeyboard = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'Enter' && event.key !== ' ') return
     event.preventDefault()
@@ -83,12 +104,13 @@ export function AnimatedDisclosure({
         {!open && collapsedContent}
       </div>
       <div
+        ref={track}
         className={css.disclosureContent}
         data-disclosure-content
         data-collapsed={open ? undefined : ''}
         data-no-transition={bodyTransition ? undefined : ''}
       >
-        {children}
+        {open || (bodyTransition && retainBody) ? children : null}
       </div>
     </div>
   )

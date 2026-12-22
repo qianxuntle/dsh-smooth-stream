@@ -47,9 +47,18 @@ export function useThinkTailGlide(options: ThinkTailGlideOptions): void {
     if (!active) return
     const el = elementRef.current
     if (el === null) return
-    const coordinator = FrameCoordinator.forDocument()
+    const coordinator = FrameCoordinator.forDocument(el.ownerDocument)
+    let dirty = false
+    const invalidate = () => {
+      if (dirty || !followActiveRef.current || userScrolledRef.current) return
+      dirty = true
+      coordinator.requestRead()
+    }
     const taskId = coordinator.registerTask({
       onRead: () => {
+        if (!dirty) return
+        dirty = false
+        if (!followActiveRef.current || userScrolledRef.current) return
         // 只做测量。READ 阶段排在所有任务写入之前，因此这是本帧唯一一次
         // 不跟在写入之后的几何读取。
         geometryRef.current = {
@@ -58,15 +67,12 @@ export function useThinkTailGlide(options: ThinkTailGlideOptions): void {
           clientHeight: el.clientHeight,
         }
       },
-      onSimulate: (now) => {
+      onSimulate: (_dt, now) => {
         // 到帧执行时再检查一次：流可能已经停止、思考块可能已经折叠，或者
         // 读者在调度之后滚走了。排队中的帧不能把位置抢回来。
-        if (!followActiveRef.current || userScrolledRef.current) return false
-        // 只要流还拥有这个滚动容器，就持续申请 READ 阶段。正文每次揭示提交
-        // 都会增长，贴底只有通过测量才能知道是否还有尾部要跟。
-        coordinator.requestRead()
         const geometry = geometryRef.current
-        if (geometry === null) return true
+        geometryRef.current = null
+        if (geometry === null || !followActiveRef.current || userScrolledRef.current) return false
         const frame = thinkTailFrame(
           { lastMs: 0, velocity: 0, scrollHeight: 0 },
           {
@@ -78,7 +84,8 @@ export function useThinkTailGlide(options: ThinkTailGlideOptions): void {
           now,
         )
         writeRef.current = frame.write
-        return frame.again
+        // 保留一个热帧，连续提交时不必隔帧重建时钟。无新变化时下一帧即休眠。
+        return true
       },
       onWrite: () => {
         const write = writeRef.current
@@ -86,7 +93,20 @@ export function useThinkTailGlide(options: ThinkTailGlideOptions): void {
         if (write !== null) el.scrollTop = write
       },
     })
+    // 限高后容器不再变高，需同时监听正文追加；同帧的多次变化只读一次。
+    const mutations = new MutationObserver(invalidate)
+    mutations.observe(el, { childList: true, characterData: true, subtree: true })
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(invalidate)
+    resize?.observe(el)
+    const fonts = el.ownerDocument.fonts
+    fonts?.addEventListener('loadingdone', invalidate)
+    el.addEventListener('load', invalidate, true)
+    invalidate()
     return () => {
+      mutations.disconnect()
+      resize?.disconnect()
+      fonts?.removeEventListener('loadingdone', invalidate)
+      el.removeEventListener('load', invalidate, true)
       coordinator.unregisterTask(taskId)
       writeRef.current = null
       geometryRef.current = null

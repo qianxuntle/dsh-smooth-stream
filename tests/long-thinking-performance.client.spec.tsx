@@ -186,7 +186,7 @@ describe('long reasoning bounded DOM work', () => {
     expect(content.textContent).toBe(text)
     const first = content.firstElementChild
     const firstText = first?.firstChild
-    expect(first?.textContent?.length).toBeLessThanOrEqual(2048)
+    expect(first?.textContent?.length).toBeLessThanOrEqual(256)
     const changed: MutationRecord[] = []
     const observer = new MutationObserver(records => changed.push(...records))
     if (first !== null) observer.observe(first, { characterData: true, childList: true, subtree: true })
@@ -196,7 +196,7 @@ describe('long reasoning bounded DOM work', () => {
       expect(content.textContent).toBe(text)
       expect(content.firstElementChild).toBe(first)
       expect(first?.firstChild).toBe(firstText)
-      for (const span of content.children) expect(span.textContent?.length).toBeLessThanOrEqual(4096)
+      for (const span of content.children) expect(span.textContent?.length).toBeLessThanOrEqual(512)
     }
     expect(observer.takeRecords()).toHaveLength(0)
     expect(changed).toHaveLength(0)

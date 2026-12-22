@@ -1633,17 +1633,21 @@ describe('assistant renderer', () => {
     expect(Math.abs(afterWrap - beforeWrap)).toBeLessThanOrEqual(8)
   })
 
-  it('keeps the Think body mounted behind the animated 0fr track while collapsed', () => {
+  it('mounts historical Think text only on demand and releases it after closing', () => {
     const block = { kind: 'reasoning', text: 'first line\n\nsecond' }
     const view = render(<TypewriterAssistantNodeView {...assistantProps('settled', [block])} />)
     const content = view.container.querySelector('[data-disclosure-content]')
-    // The height-animates substrate: the body is in the DOM (measurable for
-    // the grid track) while the collapsed wrapper carries data-collapsed.
+    const row = view.container.querySelector('[data-disclosure-row]') as HTMLElement
     expect(content).not.toBeNull()
     expect(content?.hasAttribute('data-collapsed')).toBe(true)
-    expect(content?.querySelector(`.${css.thinkBody}`)?.textContent).toContain('second')
-    fireEvent.click(view.container.querySelector('[data-disclosure-row]') as HTMLElement)
+    expect(content?.querySelector(`.${css.thinkBody}`)).toBeNull()
+    fireEvent.click(row)
     expect(content?.hasAttribute('data-collapsed')).toBe(false)
+    expect(content?.textContent).toContain('second')
+    fireEvent.click(row)
+    expect(content?.childElementCount).toBe(0)
+    fireEvent.click(row)
+    expect(content?.textContent).toContain('second')
   })
 
   it('expands the built-in Think row on click', async () => {

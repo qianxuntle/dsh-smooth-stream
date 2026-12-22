@@ -49,6 +49,7 @@ export class FrameCoordinator {
    * 使用方通过 {@link markLayoutDirty} 声明读取需求。
    */
   private layoutDirty = false
+  private nextLayoutSample = 0
   /** 每个使用方一个 id，使注销操作不会误删重新注册的任务。 */
   private nextTaskId = 0
   private doc: Document
@@ -157,15 +158,13 @@ export class FrameCoordinator {
           } })
           performance.clearMeasures(name)
         }
-        // 浏览器自身的 layout 开销。
-        //
-        // 插件自身的工作量与之相比微不足道——实测在 12ms 的帧中仅占
-        // 0.01ms——因此浏览器的样式与 layout 耗时是唯一能解释慢帧的因素。
-        // 读取一个 layout 属性会强制浏览器将 layout 更新到最新，
-        // 所以这次读取所花的时间就是当前 DOM 的 layout 开销。
-        const layoutStart = performance.now()
-        void document.documentElement.scrollHeight
-        debugRuntime.recordLayoutCost(performance.now() - layoutStart)
+        // 写后读取可能强制整页布局。仅抽样此探针，其余帧统计保持全速。
+        if (now >= this.nextLayoutSample) {
+          this.nextLayoutSample = now + 250
+          const layoutStart = performance.now()
+          void this.doc.documentElement.scrollHeight
+          debugRuntime.recordLayoutCost(performance.now() - layoutStart)
+        }
       }
 
       // 只要有任务处于活动状态、有待偿还的读取，或调用方显式
