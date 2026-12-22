@@ -36,6 +36,15 @@ function mount(writable = true) {
 }
 
 describe('bubble Host settings isolation', () => {
+  it('does not expose the retired background collection methods', async () => {
+    const host = mount()
+    for (const method of ['runtime.write', 'performance.write', 'performance.read']) {
+      expect(await host.call(method)).toMatchObject({ ok: false })
+    }
+    expect(host.update).not.toHaveBeenCalled()
+    host.dispose()
+  })
+
   it('registers and tears down only its own channel', async () => {
     const host = mount()
     expect(host.registeredChannel).toBe('/smooth-bubble')

@@ -100,7 +100,7 @@ export function apply(ctx: Context, config: Config): void {
           installation: installation.kind,
           writable: scope.writable(),
           enabled: resolved.enabled,
-          controlScroll: resolved.controlScroll,
+          controlScroll: false,
           preset: resolved.preset ?? config.preset,
           motionPreference: resolved.motionPreference,
           thinkRunning: resolved.thinkRunning,
@@ -115,7 +115,7 @@ export function apply(ctx: Context, config: Config): void {
       const debugView = (): StreamDebugSettingsView => {
         const resolved = scope.get()
         return {
-          diagnosticsEnabled: resolved.diagnosticsEnabled ?? false,
+          diagnosticsEnabled: false, // 接受旧配置，但不再支持后台采集。
           debugEnabled: resolved.debugEnabled,
           tuning: { ...resolved.debugTuning },
         }
@@ -245,7 +245,7 @@ export function apply(ctx: Context, config: Config): void {
             }
             await scope.update({
               enabled: next.enabled,
-              controlScroll: next.controlScroll,
+              controlScroll: false,
               ...(next.preset === undefined ? {} : { preset: next.preset }),
               ...(next.motionPreference === undefined ? {} : { motionPreference: next.motionPreference }),
               ...(next.thinkRunning === undefined ? {} : { thinkRunning: next.thinkRunning }),

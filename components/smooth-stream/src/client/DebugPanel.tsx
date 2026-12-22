@@ -156,9 +156,6 @@ export function DebugPanel(props: DebugPanelProps) {
     ? '-'
     : `${String(metrics.streamDisplayedChars)} / ${String(metrics.streamTargetChars)}`
   const copyDiagnostics = async () => {
-    // 帧预算属于该面板所在的 window，因此复制出的 payload 会带上实测的逐帧
-    // 耗时拆分以及强制 layout 的 DOM 读取次数——这两个数字无需 profiler
-    // 就能指出慢帧的时间去向。
     const snapshot = debugRuntime.diagnosticsSnapshot()
     const accepted = await writeClipboard(JSON.stringify({
       tuning: state.tuning,
@@ -166,7 +163,6 @@ export function DebugPanel(props: DebugPanelProps) {
       summary: snapshot.summary,
       frameWork: snapshot.frameWork,
       hotPath: snapshot.hotPath,
-      domReads: snapshot.domReads,
     }, null, 2))
     if (accepted) setCopied(true)
   }

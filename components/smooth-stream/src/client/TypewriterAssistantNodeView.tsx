@@ -12,6 +12,7 @@ import { useFpsGuard } from './useFpsGuard.ts'
 import { useLogarithmicFade } from './useLogarithmicFade.ts'
 import { useDecoupledMarkdown } from './useDecoupledMarkdown.ts'
 import { useThinkTailGlide } from './useThinkTailGlide.ts'
+import { useStreamGrowth } from './useStreamGrowth.ts'
 import { FollowHost } from './FollowHost.tsx'
 import { DEFAULT_STREAM_CONFIG, type StreamMode } from '../config.ts'
 import {
@@ -1342,6 +1343,8 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   const imageLoader: ImageLoader = loadImage ?? (async () => {
     throw new Error(t('image.serviceUnavailable'))
   })
+  const followActive = !reduced && (streaming || completionCandidate || textRevealActive)
+  const bodyRef = useStreamGrowth(followActive, !reduced && !controlScroll)
   const hasVisible = streaming
     || data.status === 'interrupted'
     || blocks.some(block => block.kind !== 'tool-call')
@@ -1454,14 +1457,14 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
         // 状态可能在最终文本分支排空之前就关闭。跨过该边界保留同一个所有
         // 者；candidate 会桥接子组件报告其实时揭示状态之前的那一次
         // layout commit。
-        active={!reduced && (streaming || completionCandidate || textRevealActive)}
+        active={followActive}
         speedCpsRef={rootSpeedRef}
         revealedCharsRef={rootRevealedCharsRef}
         revealScaleRef={rootRevealScaleRef}
         predictiveRef={rootPredictiveRef}
         controlScroll={controlScroll && rowOwnsPort}
       >
-        <div className={css.body}>
+        <div ref={bodyRef} className={css.body}>
           {rendered}
           {data.status === 'interrupted' && <span className={css.stopped}>{t('message.stopped')}</span>}
         </div>

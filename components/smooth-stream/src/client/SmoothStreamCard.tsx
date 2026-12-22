@@ -130,19 +130,6 @@ export function SmoothStreamCard(props: SmoothStreamCardProps) {
                 </label>
                 <label className={state.enabled ? css.field : `${css.field} ${css.fieldDisabled}`}>
                   <span className={css.fieldHead}>
-                    <span className={css.label}>{t('controlScroll')}</span>
-                    <input
-                      type="checkbox"
-                      className={css.toggle}
-                      checked={state.controlScroll}
-                      disabled={!state.writable || state.saving || !state.enabled}
-                      onChange={(event) => { props.edit({ controlScroll: event.target.checked }) }}
-                    />
-                  </span>
-                  <span className={css.hint}>{t('controlScrollHint')}</span>
-                </label>
-                <label className={state.enabled ? css.field : `${css.field} ${css.fieldDisabled}`}>
-                  <span className={css.fieldHead}>
                     <span className={css.label}>{t('logarithmicFade')}</span>
                     <input
                       type="checkbox"

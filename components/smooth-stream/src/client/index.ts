@@ -1,5 +1,7 @@
 import { createElement, useMemo, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import { installRunningClock } from './runningClock.ts'
+import { installToolRowEntrance } from './toolRowEntrance.ts'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 // 仅类型：connection 的 Context 合并，以及 plugins 分区的 SlotMap
 // 条目（'settings.plugin.item'）。
@@ -296,28 +298,6 @@ class SettingsCell {
 }
 
 /**
- * 实时性能 beacon 应当 POST 到哪里（若有）。
- *
- * beacon 是度量工具：它把渲染器自身的 frame budget 流式发送到
- * 同一台机器上的本地 collector，这也正是桌面应用能够被度量的唯一方式 ——
- * headless harness 无法复现用户的 frame budget。它指向本仓库自带的
- * collector（`scripts/perf-beacon-collector.mjs`）；当该 collector 未运行时，
- * POST 只会失败，不会产生任何效果。将 key 设为 `off` 即可完全关闭它。
- */
-function readBeaconUrl(): string | null {
-  const fallback = 'http://127.0.0.1:8899/beacon'
-  try {
-    if (typeof localStorage === 'undefined') return fallback
-    const url = localStorage.getItem('dsh-smooth-stream:beacon')
-    if (url === null) return fallback
-    if (url === '' || url === 'off') return null
-    return url
-  } catch {
-    return fallback
-  }
-}
-
-/**
  * 在 conversation 包声明 keyed Chat node seat 之后注册 typewriter 渲染器。
  * 较低优先级会遮蔽内置的 assistant 行；其他所有 keyed 渲染器都被就地包装，
  * 使 Context、命令、Tool 卡片、重试和工作流运行共享同一个可扩展的 follow 边界。
@@ -328,20 +308,14 @@ function readBeaconUrl(): string | null {
 export function apply(ctx: ClientContext): void {
   const config = readBootConfig()
   const settings = new SettingsCell()
-  ctx.effect(() => debugRuntime.exposeDiagnostics(), 'dsh-smooth-output: background diagnostics access')
-  // 实时性能 beacon：渲染器向本地 collector 上报自身的 frame budget，
-  // 以便度量真实的桌面应用，而不是使用无法复现用户 frame budget 的
-  // headless harness。
-  ctx.effect(() => {
-    const url = readBeaconUrl()
-    if (url === null) return () => {}
-    return debugRuntime.ensureBeacon(url)
-  }, 'dsh-smooth-output: performance beacon')
-  const useControlScroll = (): boolean => useSyncExternalStore(
-    settings.subscribe,
-    () => settings.getSnapshot().controlScroll,
-    () => settings.getSnapshot().controlScroll,
-  )
+  ctx.effect(() => installRunningClock(() => settings.takeoverEnabled()), 'dsh-smooth-output: rolling run clock')
+  ctx.effect(() => installToolRowEntrance(() => {
+    const motion = settings.getSnapshot().motionPreference
+    return settings.takeoverEnabled() && (motion === 'force-smooth'
+      || (motion === 'auto' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches))
+  }), 'dsh-smooth-output: tool row entrance')
+  // 所有行共用原生贴底，不因旧配置或设置加载时机切换跟随器。
+  const useControlScroll = (): boolean => false
 
   /**
    * 是否有内核自身默认实现之外的 feature 替换了展开的 reasoning Body。
@@ -428,7 +402,6 @@ export function apply(ctx: ClientContext): void {
       debugRuntime.syncSettings({
         available: snapshot.debugAvailable,
         enabled: snapshot.debugEnabled,
-        collecting: card.values().diagnosticsEnabled ?? false,
         writable: snapshot.writable && !snapshot.saving,
         dirty: snapshot.dirty,
         status: snapshot.status,
@@ -542,7 +515,7 @@ export function apply(ctx: ClientContext): void {
       thinkFold,
       turnFold: preferences.turnFold,
       logarithmicFade: preferences.logarithmicFade,
-      controlScroll: preferences.controlScroll,
+      controlScroll: false,
       motionPreference: preferences.motionPreference,
     })
   }

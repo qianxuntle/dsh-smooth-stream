@@ -2,8 +2,6 @@ import {
   createSendFlight, SEND_FLIGHT_MS,
   type FlightBox, type FlightSample,
 } from './sendFlightGeometry.ts'
-import type { BubblePerformanceReport } from '../performance.ts'
-import { createSendPerformance } from './sendPerformance.ts'
 import { createSendTranscript } from './sendTranscript.ts'
 import { sendMessageSurface } from './sendMessageSurface.ts'
 import { createComposerEntrance } from './composerEntrance.ts'
@@ -18,6 +16,18 @@ import { createComposerEntrance } from './composerEntrance.ts'
 
 const FRAME_SAMPLES = 64
 const ECHO_TTL_MS = 5000
+// 去重可以等正式消息，但不能让文字副本一直挡住输入框。
+const MAX_DEPARTURE_WAIT_MS = 200
+function hasMedia(root: Element): boolean {
+  for (const media of root.querySelectorAll('img, video, picture, [data-attachment-id]')) {
+    if (media.closest('[hidden], [aria-hidden="true"]')) continue
+    if (media.closest('[data-message-attachments], [data-composer-attachments], [data-attachment-id]')) return true
+    if (media.closest('button, [role="button"], [role="toolbar"], [data-avatar], [data-clock]')) continue
+    if (media.parentElement === root || media.matches('video, picture, [src^="blob:"], [src^="data:image/"]')) return true
+    if (media.getBoundingClientRect().width >= 40) return true
+  }
+  return false
+}
 const HANDOFF_GRACE_MS = 160
 const ROW_SELECTOR = '[data-chat-flow-kind="user"], [data-chat-flow-kind="steering"], [data-submission-echo], [data-pending-steering]'
 // 飞行文本携带多少消息内容。bubble 会完整显示全部内容，
@@ -30,8 +40,6 @@ export interface SmoothMessageSendOptions {
   enabled?: () => boolean
   motionPreference?: () => 'auto' | 'force-smooth' | 'force-reduced'
   subscribe?: (listener: () => void) => () => void
-  diagnosticsEnabled?: () => boolean
-  onPerformanceReport?: (report: BubblePerformanceReport) => void
 }
 
 interface PendingEcho {
@@ -116,6 +124,9 @@ function visualBubble(source: HTMLElement, width: number, height: number): HTMLE
   style.width = `${width}px`
   style.height = `${height}px`
   style.maxWidth = 'none'
+  style.minWidth = '0'
+  style.minHeight = '0'
+  style.maxHeight = 'none'
   style.boxSizing = 'border-box'
   style.overflow = 'hidden'
   style.whiteSpace = 'nowrap'
@@ -127,9 +138,7 @@ function visualBubble(source: HTMLElement, width: number, height: number): HTMLE
   // 这个绝对定位的视觉元素，在动画盒尺寸变化时
   // 不得使 transcript 的 layout 失效。
   style.contain = 'layout paint'
-  style.willChange = 'transform, clip-path'
-  // 动画裁剪提供可见的圆角；固定的 paint 盒不得
-  // 以自身（通常更大）的尺寸再添加一个圆角。
+  style.willChange = 'transform'
   style.borderRadius = '0'
   style.opacity = '1'
   style.visibility = 'visible'
@@ -156,6 +165,7 @@ function visualLabel(source: HTMLElement): HTMLElement {
   label.append(text)
   const style = label.style
   style.position = 'absolute'
+  style.width = '100%'
   style.boxSizing = 'border-box'
   style.overflow = 'visible'
   style.fontFamily = paint.fontFamily
@@ -170,24 +180,12 @@ function visualLabel(source: HTMLElement): HTMLElement {
   return label
 }
 
-/**
- * 让飞行中的文本按它将要落位的盒子排布。
- *
- * 胶囊在飞行结束时把文本交给原生 bubble，因此用户在飞入过程中看到的
- * 断行必须与 bubble 最终的断行一致。改为按 composer 测量——或者像这里
- * 以前那样固定 `white-space: pre` 使其完全无法折行——会让长消息以一条
- * 2000px 的单行走完整个飞行，只在已经开始淡出时才折成 bubble 的真实行，
- * 读起来就像文本直到最后一刻才突然归位。
- *
- * 这里复制 bubble 的 padding、border 和换行规则，使断行与之完全一致。
- * 文本锚定在该盒的左上角，也正是胶囊可见盒到达的位置，因此 bubble
- * 接管时无需移动。
- */
-function layoutText(label: HTMLElement, width: number, paint: CSSStyleDeclaration): void {
+// 文字跟随飞行盒的当前宽度自然换行，不缩放字形，也不预先锁到终点宽度。
+function layoutText(label: HTMLElement, paint: CSSStyleDeclaration): void {
   const text = label.querySelector<HTMLElement>('[data-smooth-funnel-text]')
   if (text === null) return
   const style = text.style
-  style.width = `${width}px`
+  style.width = '100%'
   style.boxSizing = 'border-box'
   style.padding = paint.padding === '' ? '0' : paint.padding
   // 仅为保留空间：ghost 已经绘制了 bubble 的边框，
@@ -225,31 +223,32 @@ function inViewport(rect: DOMRectReadOnly): FlightBox {
   }
 }
 
-function flightFrame(sample: FlightSample, radius: number, offset: number, bounds: { width: number; height: number }): Keyframe {
+function flightFrame(sample: FlightSample, radius: number, offset: number): Keyframe {
   return {
     offset,
     transform: 'translate3d(' + roundedOffset(sample.x) + 'px, ' + roundedOffset(sample.y) + 'px, 0)',
-    clipPath: `inset(0px ${rounded(bounds.width - sample.width)}px ${rounded(bounds.height - sample.height)}px 0px round ${rounded(Math.min(radius, sample.width / 2, sample.height / 2))}px)`,
+    width: `${sample.width}px`,
+    height: `${sample.height}px`,
+    borderRadius: `${rounded(Math.min(radius, sample.width / 2, sample.height / 2))}px`,
   }
 }
 
 function flightFrames(
   sampleAt: (time: number) => FlightSample,
-  radiusAt: (time: number) => number,
-  bounds: { width: number; height: number },
+  startRadius: number,
+  endRadius: number,
 ): Keyframe[] {
   const frames: Keyframe[] = []
   for (let index = 0; index <= FRAME_SAMPLES; index++) {
     const time = index / FRAME_SAMPLES
     const sample = sampleAt(time)
-    frames.push(flightFrame(sample, radiusAt(time), time, bounds))
+    frames.push(flightFrame(sample, startRadius + (endRadius - startRadius) * sample.progress, time))
   }
   return frames
 }
 
 /**
- * 一个不透明视觉元素、一个 Animation、一个时钟。文本只按最终的
- * bubble 宽度排布一次；它随视觉元素一起飞行，没有独立的特效。
+ * 一个不透明视觉元素、一个 Animation、一个时钟。宽高与位置同步变化。
  * 原生 bubble 保持自己的 layout，但一直隐藏到这次飞行结束。
  */
 function startMotion(
@@ -258,7 +257,6 @@ function startMotion(
   onDone: (motion: FunnelMotion, finished: boolean) => void,
   transcripts: ReturnType<typeof createSendTranscript>,
   submittedOrigin?: DOMRect,
-  observeGeometry?: (start: number, updated: boolean) => void,
 ): FunnelMotion | undefined {
   if (typeof bubble.animate !== 'function') return undefined
   const flow = row.closest<HTMLElement>('[data-chat-flow]')
@@ -270,7 +268,7 @@ function startMotion(
   for (let parent = flow.parentElement?.closest<HTMLElement>('[data-chat-flow]');
     parent != null && scroll.contains(parent); parent = parent.parentElement?.closest<HTMLElement>('[data-chat-flow]')) root = parent
   const transcript = transcripts.prepare(flow)
-  const inputBox = input?.getBoundingClientRect()
+  const inputBox = submittedOrigin === undefined ? input?.getBoundingClientRect() : undefined
   const origin = submittedOrigin ?? (inputBox !== undefined && inputBox.width > 0 && inputBox.height > 0
     ? inputBox : card?.getBoundingClientRect())
   const targetRect = transcript?.landing(bubble.getBoundingClientRect()) ?? bubble.getBoundingClientRect()
@@ -280,14 +278,9 @@ function startMotion(
     transcript?.stop()
     return undefined
   }
-  let landing = inViewport(targetRect)
-  let sampleAt = createSendFlight(inViewport(origin), landing, origin.width)
-  const bounds = { width: Math.max(origin.width, landing.width), height: Math.max(origin.height, landing.height) }
+  const initial = createSendFlight(inViewport(origin), inViewport(targetRect), origin.width)(0)
   const startRadius = card === null ? topLeftRadius(bubble, origin.width, origin.height)
     : topLeftRadius(card, origin.width, origin.height)
-  const endRadius = topLeftRadius(bubble, targetRect.width, targetRect.height)
-  const originalFlight = sampleAt
-  let radiusAt = (time: number): number => startRadius + (endRadius - startRadius) * originalFlight(time).progress
   let currentBubble = bubble
   let currentFlow = flow
   let started = false
@@ -307,22 +300,23 @@ function startMotion(
     overflow: 'hidden', contain: 'strict',
     pointerEvents: 'none', zIndex: '9',
   })
-  const ghost = visualBubble(bubble, bounds.width, bounds.height)
+  const ghost = visualBubble(bubble, origin.width, origin.height)
   Object.assign(ghost.style, { left: '0', top: '0' })
   const label = visualLabel(bubble)
   Object.assign(label.style, { left: '0', top: '0' })
-  layoutText(label, origin.width, getComputedStyle(input ?? bubble))
+  layoutText(label, getComputedStyle(input ?? bubble))
   ghost.append(label)
   layer.append(ghost)
-  const frames = flightFrames(sampleAt, radiusAt, bounds)
+  // 暂停阶段始终停在零时刻。只在真正起飞时生成 65 个完整关键帧。
+  const first = flightFrame(initial, startRadius, 0)
   // 在浏览器启动时间线之前，先给视觉元素赋予初始形状。
   Object.assign(ghost.style, {
-    transform: frames[0]!.transform,
-    clipPath: frames[0]!.clipPath,
+    transform: first.transform,
+    borderRadius: first.borderRadius,
   })
   let animation: Animation
   try {
-    animation = ghost.animate(frames, { duration: SEND_FLIGHT_MS, easing: 'linear', fill: 'both' })
+    animation = ghost.animate([first], { duration: SEND_FLIGHT_MS, easing: 'linear', fill: 'both' })
     animation.pause()
     animation.currentTime = 0
   } catch {
@@ -386,15 +380,19 @@ function startMotion(
   const sameBox = (a: FlightBox | undefined, b: FlightBox): boolean => a !== undefined
     && Math.abs(a.left - b.left) <= 0.1 && Math.abs(a.top - b.top) <= 0.1
     && Math.abs(a.width - b.width) <= 0.1 && Math.abs(a.height - b.height) <= 0.1
-  const startFlight = (): void => {
+  const startFlight = (): void => launch(false)
+  const launch = (deadline: boolean): void => {
     initialFrame = 0
     if (!active || started) return
     if (!scroll.isConnected || !root.isConnected) { motion.stop(); return }
-    if (!currentBubble.isConnected) return
-    const start = performance.now()
+    if (!currentBubble.isConnected) { if (deadline) motion.stop(); return }
     transcript?.refresh()
     const rect = currentBubble.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) { observeGeometry?.(start, false); motion.prepareLanding(); return }
+    if (rect.width <= 0 || rect.height <= 0) {
+      if (deadline) motion.stop()
+      else motion.prepareLanding()
+      return
+    }
     const destination = inViewport(rect)
     const scrollBox = { left: scroll.scrollLeft, top: scroll.scrollTop, height: scroll.scrollHeight }
     const stable = sameBox(settledBox, destination) && settledScroll !== undefined
@@ -406,42 +404,35 @@ function startMotion(
     // 要等它们最终 commit，并等两次投影盒一致。
     const foldingSelector = '[data-input-fold], [data-chat-motion="collapse"], [data-chat-motion="reveal"]'
     const folding = root.matches(foldingSelector) || root.querySelector(foldingSelector) !== null
-    if (!stable || folding) { observeGeometry?.(start, false); motion.prepareLanding(); return }
-    // 本地 echo 不是权威的 Factory 座位。即使确认跨越两个 commit，
-    // 也要把同一个视觉元素保持在捕获时的输入框处，直到 Host 的
-    // 消息/pending steering 替换就绪。
-    if (currentBubble.closest('[data-submission-echo]') !== null) { observeGeometry?.(start, false); return }
+    if (!deadline && (!stable || folding)) { motion.prepareLanding(); return }
+    // 优先使用正式消息；等不到确认时从当前有效的回显位置计算飞行，
+    // 后续正式消息只接替落点，不再启动第二次动画。
+    if (!deadline && currentBubble.closest('[data-submission-echo]') !== null) return
     // 提交真正稳定后的 viewport 位置，而不是猜测的未来落点。
     // transcript 会在时钟启动前释放仅用于准备的预测，
     // 因此这条曲线之后原生显现无需再做位置修正。
     transcript?.refresh(true)
-    landing = destination
-    sampleAt = createSendFlight(inViewport(origin), landing, origin.width)
-    const flight = sampleAt
+    const flight = createSendFlight(inViewport(origin), destination, origin.width)
     const radius = topLeftRadius(currentBubble, rect.width, rect.height)
-    radiusAt = time => startRadius + (radius - startRadius) * flight(time).progress
-    bounds.width = Math.max(origin.width, landing.width)
-    bounds.height = Math.max(origin.height, landing.height)
-    ghost.style.width = `${bounds.width}px`
-    ghost.style.height = `${bounds.height}px`
-    layoutText(label, landing.width, getComputedStyle(currentBubble))
+    layoutText(label, getComputedStyle(currentBubble))
     const effect = animation.effect as KeyframeEffect | null
     if (typeof effect?.setKeyframes !== 'function') { motion.stop(); return }
-    effect.setKeyframes(flightFrames(sampleAt, radiusAt, bounds))
-    observeGeometry?.(start, true)
+    effect.setKeyframes(flightFrames(flight, startRadius, radius))
     started = true
     clearTimeout(settleTimer)
     animation.currentTime = 0
+    // 由浏览器在准备完毕时启动同批动画。回填本帧时间会把布局耗时算进飞行。
     animation.play()
-    const clock = document.timeline?.currentTime ?? null
-    if (clock !== null) animation.startTime = clock
     transcript?.playAlongside(animation)
   }
   // 准备最终落位时，呈现为一个静止的、输入框大小的胶囊，
   // 绝不会是临时的右对齐目标位置或额外的一段飞出。
   document.documentElement.append(layer)
   transcript?.hold()
-  settleTimer = setTimeout(() => motion.stop(), ECHO_TTL_MS)
+  settleTimer = setTimeout(() => {
+    cancelAnimationFrame(initialFrame)
+    launch(true)
+  }, MAX_DEPARTURE_WAIT_MS)
   motion.prepareLanding()
   animation.addEventListener('finish', () => {
     if (!active || !started || Number(animation.currentTime ?? 0) < duration - 0.5) return
@@ -466,13 +457,10 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   const handoffTimers = new Map<FunnelMotion, ReturnType<typeof setTimeout>>()
   const transcripts = createSendTranscript()
   const composerEntrance = createComposerEntrance()
-  const performanceCapture = createSendPerformance(
-    options.diagnosticsEnabled ?? (() => false),
-    report => options.onPerformanceReport?.({ ...report, transcript: transcripts.snapshot() }),
-  )
   let submittedAt: number | undefined
   let submittedOrigin: DOMRect | undefined
   let submittedText = ''
+  let submittedMedia = false
   let gestureHandled = false
   let gestureMotion: FunnelMotion | undefined
   let gestureText = ''
@@ -483,10 +471,9 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     if (timer !== undefined) clearTimeout(timer)
     handoffTimers.delete(motion)
   }
-  const done = (motion: FunnelMotion, finished: boolean): void => {
+  const done = (motion: FunnelMotion): void => {
     clearHandoff(motion)
     motions.delete(motion)
-    performanceCapture.settled(finished)
   }
   const sync = (): void => {
     if (!allowed()) {
@@ -497,13 +484,8 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   }
   const unsubscribe = options.subscribe?.(sync)
   const begin = (bubble: HTMLElement, row: HTMLElement, recent: boolean): FunnelMotion | undefined => {
-    if (!allowed() || isFoldedPreview(bubble)) return undefined
-    const start = performance.now()
-    const motion = startMotion(bubble, row, done, transcripts, recent ? submittedOrigin : undefined,
-      (at, updated) => {
-        performanceCapture.geometry(at, updated)
-      })
-    performanceCapture.setup(start)
+    if (!allowed() || (recent && submittedMedia) || hasMedia(row) || isFoldedPreview(bubble)) return undefined
+    const motion = startMotion(bubble, row, done, transcripts, recent ? submittedOrigin : undefined)
     if (motion !== undefined) {
       motions.add(motion)
       rowMotions.set(row, motion)
@@ -512,7 +494,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   }
   const adopt = (motion: FunnelMotion | undefined, bubble: HTMLElement): void => {
     if (motion === undefined) return
-    if (isFoldedPreview(bubble)) {
+    if (hasMedia(bubble.closest(ROW_SELECTOR) ?? bubble) || isFoldedPreview(bubble)) {
       if (motions.has(motion)) motion.stop()
       return
     }
@@ -546,12 +528,13 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
       const button = target.closest('button')
       if (button === null || !/发送|send/i.test(button.getAttribute('aria-label') ?? '')) return
     }
-    const gestureStart = performance.now()
-    performanceCapture.begin()
-    queueMicrotask(() => performanceCapture.dispatched(gestureStart))
-    if (allowed()) transcripts.capture()
     const card = target.closest<HTMLElement>('[data-composer-card]')
-    if (allowed()) composerEntrance.capture(card)
+    submittedMedia = card !== null && hasMedia(card)
+    if (allowed() && !submittedMedia) {
+      // 欢迎页没有历史消息，不采集即将卸载的欢迎内容或其他会话的行。
+      const firstSend = composerEntrance.capture(card)
+      transcripts.capture(firstSend)
+    }
     const input = card?.querySelector<HTMLElement>('[data-composer-input]')
       ?? target.closest<HTMLElement>('[data-composer-input]')
     const inputBox = input?.getBoundingClientRect()
@@ -562,26 +545,22 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     submittedAt = Date.now()
     gestureHandled = false
     gestureMotion = undefined
-    performanceCapture.gesture(gestureStart)
   }
   document.addEventListener('keydown', onSendGesture, true)
   document.addEventListener('pointerdown', onSendGesture, true)
   const onScroll = (event: Event): void => {
-    const scrollStart = performance.now()
     transcripts.scroll(event)
     for (const motion of motions) {
       if (event.target === document || (event.target instanceof Element && event.target.contains(motion.flow))) {
         motion.prepareLanding()
       }
     }
-    performanceCapture.scroll(scrollStart)
   }
   document.addEventListener('scroll', onScroll, { capture: true, passive: true })
   document.addEventListener('wheel', transcripts.cancelForGesture, { capture: true, passive: true })
   document.addEventListener('touchstart', transcripts.cancelForGesture, { capture: true, passive: true })
 
   const observer = new MutationObserver(records => {
-    const observerStart = performance.now()
     if (allowed()) composerEntrance.reconcile()
     else composerEntrance.dispose()
     const existingMotions = new Set(motions)
@@ -604,6 +583,11 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
       // 飞行，因此无需为寻找被绘制的 bubble 重新扫描其富内容。
       const previousMotion = rowMotions.get(row)
       if (seenRows.has(row) && !motions.has(previousMotion!) && !previousMotion?.retainingLanding) continue
+      // 附件可晚于文字挂载。立即撤掉文字飞行层并还原原生消息与历史行。
+      if (previousMotion && hasMedia(row)) {
+        previousMotion.stop()
+        continue
+      }
       const flow = row.closest<HTMLElement>('[data-chat-flow]')
       const bubble = paintedBubble(row)
       if (flow === null || bubble === undefined || flow.closest('[data-conversation-scroll]') === null) continue
@@ -682,7 +666,6 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         }, HANDOFF_GRACE_MS))
       }
     }
-    performanceCapture.mutation(observerStart)
   })
   observer.observe(document.documentElement, {
     childList: true, subtree: true,
@@ -691,7 +674,6 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
 
   return () => {
     observer.disconnect()
-    performanceCapture.dispose()
     transcripts.dispose()
     composerEntrance.dispose()
     unsubscribe?.()

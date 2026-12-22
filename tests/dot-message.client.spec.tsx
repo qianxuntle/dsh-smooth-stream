@@ -27,7 +27,10 @@ describe('single sent-bubble flight', () => {
     })
     expect(visibleFrame(call.element, call.frames[0]!)).toMatchObject({ width: 680, height: 40 })
     expect(visibleFrame(call.element, call.frames.at(-1)!)).toMatchObject({ width: 60, height: 36 })
-    expect(call.frames.every(frame => frame.opacity === undefined && frame.width === undefined && frame.height === undefined)).toBe(true)
+    expect(call.frames.every(frame => frame.opacity === undefined && frame.clipPath === undefined)).toBe(true)
+    const middle = visibleFrame(call.element, call.frames[Math.floor(call.frames.length / 2)]!)
+    expect(middle.width).toBeGreaterThan(60)
+    expect(middle.width).toBeLessThan(680)
     expect((call.element as HTMLElement).style.opacity).toBe('1')
     expect(bubble!.style.visibility).toBe('hidden')
     for (const frame of call.frames) {
@@ -37,7 +40,7 @@ describe('single sent-bubble flight', () => {
     }
   })
 
-  it('lays out long text once without text animations, opacity changes, or wrap measurements', async () => {
+  it('wraps long text at the current width without scaling or JS measurements', async () => {
     const range = vi.spyOn(document, 'createRange')
     scene = createSendScene()
     const text = '长消息'.repeat(100)
@@ -45,7 +48,9 @@ describe('single sent-bubble flight', () => {
     expect(scene.calls).toHaveLength(1)
     const label = document.querySelector<HTMLElement>('[data-smooth-funnel-text]')!
     expect(label.textContent).toBe(text)
-    expect(label.style.width).toBe('200px')
+    expect(label.style.width).toBe('100%')
+    expect(label.parentElement?.style.width).toBe('100%')
+    expect(scene.calls[0]!.frames.at(-1)?.width).toBe('200px')
     expect(label.style.transform).toBe('')
     expect(label.style.opacity).toBe('')
     expect(range).not.toHaveBeenCalled()
@@ -90,6 +95,29 @@ describe('single sent-bubble flight', () => {
     expect(scene.input.value).toBe('next draft')
     expect(scene.card.style.getPropertyValue('will-change')).toBe('opacity')
     expect(scene.card.style.getPropertyPriority('will-change')).toBe('important')
+  })
+
+  it('leaves a moving composer seat to the host and skips hero transcript measurements', async () => {
+    scene = createSendScene()
+    const scope = document.createElement('div')
+    scope.dataset.conversationContent = ''
+    scope.dataset.contentPhase = 'hero'
+    const seat = document.createElement('div')
+    scope.append(seat)
+    document.body.append(scope)
+    seat.append(scene.card)
+    const read = vi.spyOn(scene.scroll, 'getBoundingClientRect')
+    scene.send()
+    expect(read).not.toHaveBeenCalled()
+    Object.defineProperty(seat, 'getAnimations', { value: () => [{
+      playState: 'running', effect: { getKeyframes: () => [{ transform: 'translateY(-300px)' }] },
+    }] })
+    scene.card.getBoundingClientRect = () => box(736, 70, 800, 60)
+    scope.dataset.contentPhase = 'active'
+    await flushMutations()
+    expect(scene.calls.some(call => call.element === scene!.card)).toBe(false)
+    await scene.add('user')
+    expect(scene.calls.filter(call => call.element.hasAttribute('data-smooth-funnel-visual'))).toHaveLength(1)
   })
 
   it('does not carry a rejected first send into a later hero navigation', async () => {
@@ -189,22 +217,23 @@ describe('single sent-bubble flight', () => {
     expect(call.animation.currentTime).toBe(200)
   })
 
-  it('waits for delayed acknowledgement instead of flying at a provisional size and correcting it', async () => {
+  it('flies once from the echo on slow acknowledgement without replaying the flight', async () => {
     vi.useFakeTimers()
     scene = createSendScene()
     const echo = await scene.add('echo')
     const call = scene.calls[0]!
+    expect(call.frames).toHaveLength(1)
+    const initial = call.frames[0]
     await vi.advanceTimersByTimeAsync(500)
-    expect(call.animation.play).not.toHaveBeenCalled()
-    expect(call.setKeyframes).not.toHaveBeenCalled()
+    expect(call.frames).toHaveLength(65)
+    expect(call.frames[0]).toEqual(initial)
+    expect(call.animation.play).toHaveBeenCalledOnce()
+    expect(call.setKeyframes).toHaveBeenCalledOnce()
     echo.row.remove()
     const durable = await scene.add('user', '你好', 200, 100)
     expect(call.animation.play).toHaveBeenCalledOnce()
-    expect(call.setKeyframes).toHaveBeenCalledOnce()
-    expect(call.options.duration).toBe(520)
-    expect(call.animation.currentTime).toBe(0)
-    expect(visibleFrame(call.element, call.frames.at(-1)!)).toMatchObject({ width: 200, height: 100 })
-    expect(durable.bubble!.style.visibility).toBe('hidden')
+    scene.finish()
+    expect(durable.bubble!.style.visibility).toBe('')
     expect(scene.calls).toHaveLength(1)
   })
 
@@ -272,13 +301,14 @@ describe('single sent-bubble flight', () => {
     expect(document.querySelector('[data-smooth-send-layer]')).toBeNull()
   })
 
-  it('releases an unacknowledged preview after the bounded wait', async () => {
+  it('uses the local echo after the bounded wait and restores it on landing', async () => {
     vi.useFakeTimers()
     scene = createSendScene()
     const incoming = await scene.add('echo')
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(200)
     const call = scene.calls[0]!
-    expect(call.animation.play).not.toHaveBeenCalled()
+    expect(call.animation.play).toHaveBeenCalledOnce()
+    scene.finish()
     expect(call.cancel).toHaveBeenCalledOnce()
     expect(incoming.bubble!.style.visibility).toBe('')
     expect(document.querySelector('[data-smooth-send-layer]')).toBeNull()
@@ -355,6 +385,36 @@ describe('single sent-bubble flight', () => {
     await scene.add('steering', 'continue')
     expect(scene.calls).toHaveLength(1)
     expect(scene.flow.querySelector('[data-message-attachments]')).not.toBeNull()
+  })
+
+  it('does not treat composer button icons as message attachments', async () => {
+    scene = createSendScene()
+    scene.card.querySelector('button')!.append(document.createElement('img'))
+    await scene.depart()
+    expect(scene.calls[0]?.animation.play).toHaveBeenCalledOnce()
+  })
+
+  it('keeps mixed messages together when the composer preview disappears on submit', async () => {
+    scene = createSendScene()
+    const preview = document.createElement('img')
+    scene.card.append(preview)
+    scene.send()
+    preview.remove()
+    const echo = await scene.add('echo')
+    expect(echo.bubble!.style.visibility).toBe('')
+    echo.row.remove()
+    await scene.add('user')
+    expect(scene.calls).toHaveLength(0)
+  })
+
+  it('restores text immediately when an image arrives after the echo', async () => {
+    scene = createSendScene()
+    const echo = await scene.add('echo')
+    expect(echo.bubble!.style.visibility).toBe('hidden')
+    echo.row.querySelector('[data-message-attachments]')!.append(document.createElement('img'))
+    await flushMutations()
+    expect(echo.bubble!.style.visibility).toBe('')
+    expect(document.querySelector('[data-smooth-send-layer]')).toBeNull()
   })
 
   it('does not invent a bubble for attachment-only rows', async () => {

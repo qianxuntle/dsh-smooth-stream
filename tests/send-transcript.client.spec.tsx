@@ -51,6 +51,9 @@ describe('send transcript displacement', () => {
     const transcript = scene.calls.find(call => call.element === old.row)!
     expect(transcript.frames[0]).toMatchObject({ translate: '0px 120px', composite: 'add' })
     expect(transcript.frames.at(-1)).toMatchObject({ translate: '0px 0px' })
+    expect(bubble.animation.startTime).toBeNull()
+    expect(bubble.animation.currentTime).toBe(0)
+    expect(transcript.animation.currentTime).toBe(0)
     expect(transcript.animation.startTime).toBe(bubble.animation.startTime)
     expect(transcript.options.duration).toBe(bubble.options.duration)
     expect(scene.calls.some(call => call.element === incoming.row)).toBe(false)

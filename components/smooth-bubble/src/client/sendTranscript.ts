@@ -1,5 +1,4 @@
 import { SEND_FLIGHT_MS, sendFlightEase, sendRetargetProgress } from './sendFlightGeometry.ts'
-import type { TranscriptMetrics } from '../performance.ts'
 
 interface Offset { x: number; y: number }
 interface RowSnapshot { element: HTMLElement; key: string | undefined; left: number; top: number }
@@ -25,7 +24,6 @@ export interface TranscriptShift {
 export function createSendTranscript() {
   const snapshots = new Map<HTMLElement, Snapshot>()
   const active = new Map<HTMLElement, TranscriptShift>()
-  let metrics: TranscriptMetrics = { capturedRows: 0, animatedRows: 0, shiftedRows: 0, maxShiftPx: 0, scrollCorrections: 0 }
 
   const keyOf = (element: HTMLElement): string | undefined => {
     const anchor = element.getAttribute('data-chat-anchor-key')
@@ -55,9 +53,9 @@ export function createSendTranscript() {
     return surfaces
   }
 
-  const capture = (): void => {
+  const capture = (emptyConversation = false): void => {
     snapshots.clear()
-    metrics = { capturedRows: 0, animatedRows: 0, shiftedRows: 0, maxShiftPx: 0, scrollCorrections: 0 }
+    if (emptyConversation) return
     for (const port of document.querySelectorAll<HTMLElement>('[data-conversation-scroll]')) {
       const viewport = port.getBoundingClientRect()
       const rows: RowSnapshot[] = []
@@ -67,7 +65,6 @@ export function createSendTranscript() {
         rows.push({ element: child, key: keyOf(child), left: rect.left, top: rect.top })
         if (rows.length >= 64) break
       }
-      metrics.capturedRows += rows.length
       if (rows.length > 0) snapshots.set(port, { rows, at: Date.now(),
         followingTail: port.scrollHeight - port.clientHeight - port.scrollTop <= 64 })
     }
@@ -127,12 +124,9 @@ export function createSendTranscript() {
     // 将可见组锚定到其最后一条持久消息，并共享其偏移量。
     const anchor = [...rows].reverse().find(row => row.element.hasAttribute('data-chat-flow-kind')) ?? rows[0]!
     const groupOffset = { ...anchor.initial }
-    const distance = Math.hypot(groupOffset.x, groupOffset.y)
     for (const row of rows) {
       Object.assign(row.initial, groupOffset)
-      if (distance > 0.5) metrics.shiftedRows++
     }
-    metrics.maxShiftPx = Math.max(metrics.maxShiftPx, distance)
     // 只补偿本次发送尚未补齐的原生滚动。一旦
     // 到达落点，后续的回复/折叠滚动就归 Host 管，
     // 不得把消息再压回旧的尾部位置。
@@ -152,8 +146,6 @@ export function createSendTranscript() {
           rangeStart: '0px', rangeEnd: `${correctionRange}px`,
         }
         for (const row of rows) row.correction = row.element.animate(correctionFrames(), timing)
-        metrics.scrollTimelineRows = rows.length
-        metrics.anticipatedScrollPx = Math.max(0, landingTop - scrollTop)
       } catch {
         for (const row of rows) {
           row.correction?.cancel()
@@ -316,22 +308,20 @@ export function createSendTranscript() {
           row.keyframes = frames(row.offsetAt)
           ;(row.animation?.effect as KeyframeEffect | null)?.setKeyframes(row.keyframes)
         }
-        metrics.anticipatedScrollPx = Math.max(0, landingTop - scrollTop)
-        metrics.maxShiftPx = Math.max(metrics.maxShiftPx, Math.hypot(offset.x, offset.y))
       },
       playAlongside(master) {
         if (stopped) return
         clock = master
         try {
-          const start = master.startTime ?? document.timeline.currentTime
-          if (start !== null) master.startTime = start
+          // 等待播放的主动画尚无 startTime，与历史行在同一轮绘制从零开始。
+          const start = master.startTime
+          const time = master.currentTime ?? 0
           for (const row of rows) {
             animateRow(row)
             const animation = row.animation!
-            animation.currentTime = master.currentTime
+            animation.currentTime = time
             animation.play()
             if (start !== null) animation.startTime = start
-            metrics.animatedRows++
           }
         } catch { shift.stop() }
       },
@@ -358,8 +348,6 @@ export function createSendTranscript() {
         }
         const at = progress()
         if ((dx === 0 && dy === 0) || at >= 1) return
-        metrics.scrollCorrections++
-        metrics.maxShiftPx = Math.max(metrics.maxShiftPx, Math.hypot(dx, dy))
         for (const row of rows) {
           const previous = row.offsetAt
           row.offsetAt = time => {
@@ -431,7 +419,6 @@ export function createSendTranscript() {
   }
   return {
     capture, prepare, scroll, cancelForGesture,
-    snapshot: (): TranscriptMetrics => ({ ...metrics }),
     dispose(): void {
       snapshots.clear()
       for (const shift of [...active.values()]) shift.stop()

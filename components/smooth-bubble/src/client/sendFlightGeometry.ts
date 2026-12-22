@@ -45,10 +45,18 @@ export function sendRetargetProgress(time: number, start: number): number {
   return u * u * (3 - 2 * u)
 }
 
-/** 求解与 demo 相同的 cubic-bezier 缓动函数。 */
+// 气泡、历史行和输入框共用 64 等分的进度。仅缓存精确命中的采样点，
+// 不量化滚动修正等任意时刻的进度。
+const easeSamples: number[] = []
 export function sendFlightEase(t: number): number {
   if (t <= 0) return 0
   if (t >= 1) return 1
+  const index = t * 64
+  if (!Number.isInteger(index)) return solveEase(t)
+  return easeSamples[index] ??= solveEase(t)
+}
+
+function solveEase(t: number): number {
   const [x1, y1, x2, y2] = TIMING
   const coef = (p1: number, p2: number): [number, number, number] =>
     [1 - 3 * p2 + 3 * p1, 3 * p2 - 6 * p1, 3 * p1]
@@ -134,26 +142,23 @@ function innerArc(from: Point, to: Point): (progress: number) => Point {
 export function createSendFlight(
   from: FlightBox, target: FlightBox, boxWidth: number,
 ): (time: number) => FlightSample {
-  const path = innerArc({ x: from.left, y: from.top }, { x: target.left, y: target.top })
+  let path: ReturnType<typeof innerArc> | undefined
   const dx = from.right - target.right
-  // 落点盒子是这次飞行必须终止于的宽度。胶囊仍在飞行途中时，气泡就已经以该
-  // 宽度绘制完成，因此任何低于它的帧都会被读作用户自己的消息被挤进一个它从未
-  // 有过的窄列。上面的钳制圆弧保证每一帧都不低于它 —— 水平边缘永远不会越过它
-  // 所要落到的边缘 —— 这也让恢复的飞行（回显行退出、持久行进入）可以自由增长
-  // 到比它继承的胶囊更宽的气泡，而不是直接吸附到该宽度。
-  // 上限是这次飞行可绘制的最宽盒子：它起始时的盒子，或在重定向需要长入时更新为
-  // 同样的落点宽度。
+  // 右边缘外移时，圆弧左缘可能提前到达，直接相减会让宽度先缩过头再回涨。
+  // 此时宽度和右缘共用同一进度，纵向仍沿原弧线；内收时保留原有漏斗形变。
   const landing = Math.max(0, target.right - target.left)
   const ceiling = Math.max(boxWidth, landing)
   return time => {
     const progress = sendFlightEase(time)
-    const point = path(progress)
+    // 等待落点期间只需要原点，不必预先构造整条弧长表。
+    const point = progress === 0 ? { x: from.left, y: from.top }
+      : (path ??= innerArc({ x: from.left, y: from.top }, { x: target.left, y: target.top }))(progress)
     const tx = dx * (1 - progress)
     const ty = point.y - target.top
-    // 以下是 demo 实际播放场景所用的公式。盒子的右边缘随 tx 移动；圆弧提供
-    // 左边缘，因此宽度是二者的差值。
     const right = target.right + tx
-    const width = Math.max(0, Math.min(ceiling, right - point.x))
+    const width = dx < 0
+      ? from.width * (1 - progress) + landing * progress
+      : Math.max(0, Math.min(ceiling, right - point.x))
     return {
       // 左边缘由宽度在右边缘之后留出，因此两者对盒子位置的描述永远不会矛盾
       //（demo 在其非圆弧场景中也用同样方式推导）。

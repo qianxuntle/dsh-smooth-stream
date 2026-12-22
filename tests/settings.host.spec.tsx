@@ -182,11 +182,12 @@ describe('smooth-stream host settings', () => {
       { enabled: false, controlScroll: true, thinkRunning: 'collapsed' },
       signal(),
     )
-      expect(updated).toMatchObject({ ok: true, value: { enabled: false, controlScroll: true, thinkRunning: 'collapsed' } })
+    // 旧客户端仍可提交 true，但不能再切换跟随器。
+    expect(updated).toMatchObject({ ok: true, value: { enabled: false, controlScroll: false, thinkRunning: 'collapsed' } })
     expect(ctx.settings.get(toNs(STREAM_SETTINGS_NS))).toEqual({
       ...DEFAULT_STREAM_SETTINGS,
       enabled: false,
-      controlScroll: true,
+      controlScroll: false,
       thinkRunning: 'collapsed',
     })
 

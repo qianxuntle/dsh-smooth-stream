@@ -48,7 +48,6 @@ export const chatZh: Record<SmoothStreamChatKey, string> = {
 export type SmoothStreamLocaleKey =
   | 'title' | 'description'
   | 'enabled' | 'enabledHint'
-  | 'controlScroll' | 'controlScrollHint'
   | 'preset' | 'presetHint'
   | 'presetRealtime' | 'presetRealtimeHint'
   | 'presetBalanced' | 'presetBalancedHint'
@@ -94,8 +93,6 @@ export const en: Record<SmoothStreamLocaleKey, string> = {
   description: 'How replies are revealed while they stream.',
   enabled: 'Enable smooth streaming',
   enabledHint: 'Let this plugin render and follow streaming replies. Turn off to use the built-in Harness renderer.',
-  controlScroll: 'Take over scrolling',
-  controlScrollHint: 'When on, smooth-stream writes the conversation scroll position; when off, bottom-follow is left to Harness (off is the default on Harness 0.1.7 and later).',
   preset: 'Pacing preset',
   presetHint: 'Smoothing cadence profile for text reveal and glide.',
   presetRealtime: 'Realtime',
@@ -215,8 +212,6 @@ export const zh: Record<SmoothStreamLocaleKey, string> = {
   description: '回复在流式输出时如何逐字展现。',
   enabled: '启用丝滑流式渲染',
   enabledHint: '由本插件渲染并跟随流式回复；关闭后使用 Harness 内置渲染。',
-  controlScroll: '接管滚动',
-  controlScrollHint: '开启时由丝滑流式写入会话滚动位置；关闭后贴底滚动交给 Harness（Harness 0.1.7 起默认关闭）。',
   preset: '手感预设',
   presetHint: '文字吐字节奏与视口跟随阻尼风格。',
   presetRealtime: '激进快速 (realtime)',

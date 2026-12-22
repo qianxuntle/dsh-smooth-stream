@@ -99,11 +99,10 @@ export class SmoothStreamCardController {
       hooks: { smoothStreamCard: this.store },
       edit: (patch) => {
         if (this.saving) return
-        if (patch.enabled !== undefined || patch.controlScroll !== undefined || patch.preset !== undefined || patch.motionPreference !== undefined || patch.thinkRunning !== undefined || patch.thinkSettled !== undefined || patch.thinkHeight !== undefined || patch.turnFold !== undefined || patch.logarithmicFade !== undefined) {
+        if (patch.enabled !== undefined || patch.preset !== undefined || patch.motionPreference !== undefined || patch.thinkRunning !== undefined || patch.thinkSettled !== undefined || patch.thinkHeight !== undefined || patch.turnFold !== undefined || patch.logarithmicFade !== undefined) {
           this.stagedBase = {
             ...this.baseValues(),
             ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
-            ...(patch.controlScroll === undefined ? {} : { controlScroll: patch.controlScroll }),
             ...(patch.preset === undefined ? {} : { preset: patch.preset }),
             ...(patch.motionPreference === undefined ? {} : { motionPreference: patch.motionPreference }),
             ...(patch.thinkRunning === undefined ? {} : { thinkRunning: patch.thinkRunning }),
@@ -158,7 +157,7 @@ export class SmoothStreamCardController {
   private baseValues(): Pick<StreamSettings, 'enabled' | 'controlScroll' | 'preset' | 'motionPreference' | 'thinkRunning' | 'thinkSettled' | 'thinkHeight' | 'turnFold' | 'logarithmicFade'> {
     return this.stagedBase ?? {
       enabled: this.loaded?.enabled ?? DEFAULT_STREAM_SETTINGS.enabled,
-      controlScroll: this.loaded?.controlScroll ?? DEFAULT_STREAM_SETTINGS.controlScroll,
+      controlScroll: false,
       preset: this.loaded?.preset ?? DEFAULT_STREAM_SETTINGS.preset,
       motionPreference: this.loaded?.motionPreference ?? DEFAULT_STREAM_SETTINGS.motionPreference,
       thinkRunning: this.loaded?.thinkRunning ?? DEFAULT_STREAM_SETTINGS.thinkRunning,

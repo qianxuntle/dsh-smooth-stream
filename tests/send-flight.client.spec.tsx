@@ -22,6 +22,17 @@ function monotoneNonIncreasing(values: number[]): boolean {
 }
 
 describe('send flight width', () => {
+  it('does not grow back near landing when the right edge travels outward', () => {
+    const from = { left: 430, right: 1100, top: 770, width: 670, height: 36 }
+    for (const top of [650, 340, 90]) {
+      const target = { left: 650, right: 1120, top, width: 470, height: 48 }
+      const widths = samples(from, target, 120).map(frame => frame.width)
+      expect(monotoneNonIncreasing(widths)).toBe(true)
+      expect(Math.min(...widths)).toBe(target.width)
+      expect(widths[0]).toBe(from.width)
+    }
+  })
+
   it('finishes height and position together instead of leaving a stretch-only tail', () => {
     for (const target of [SHORT_BUBBLE, LONG_BUBBLE]) {
       const flight = createSendFlight(COMPOSER, target, COMPOSER.width)

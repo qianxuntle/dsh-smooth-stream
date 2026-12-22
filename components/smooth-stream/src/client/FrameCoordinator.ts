@@ -149,7 +149,7 @@ export class FrameCoordinator {
         const writeMs = workEnd - simulateEnd
         // 这些耗时拆分会被保留，而非仅测量后丢弃：这是区分
         // 一帧的时间是花在重新测量几何上、还是花在写样式上的唯一方法，
-        // 诊断快照会将其呈现出来（`__DSH_SMOOTH_STREAM_DIAGNOSTICS__.snapshot()`）。
+        // 仅在手动开启的调试面板中提供这些数据。
         debugRuntime.recordFrameWork(readMs, simulateMs, writeMs, this.tasks.size)
         if (workEnd - workStart >= 8) {
           const name = 'dsh-smooth-output-work'

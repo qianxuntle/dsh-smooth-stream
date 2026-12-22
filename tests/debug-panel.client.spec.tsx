@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { createSnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
+import { createSnapshotStore } from '../components/smooth-stream/src/client/clientStore.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DebugPanel, type DebugPanelProps } from '../components/smooth-stream/src/client/DebugPanel.tsx'
 import { debugRuntime, type DebugPanelFace, type DebugRuntimeState } from '../components/smooth-stream/src/client/debugRuntime.ts'
@@ -78,7 +78,7 @@ function setup(overrides: Partial<DebugRuntimeState> = {}) {
 }
 
 describe('render diagnostics panel', () => {
-  it('collects raw performance data with the render panel closed and tuning inactive', () => {
+  it('ignores legacy collection requests while the render panel is disabled', () => {
     debugRuntime.syncSettings({
       available: true,
       enabled: false,
@@ -92,35 +92,34 @@ describe('render diagnostics panel', () => {
     debugRuntime.reportFrame(8, 1008)
     debugRuntime.reportFrame(8, 1008) // Several active renderers share one clock.
     debugRuntime.reportFps(28, 35.7, true)
-    expect(debugRuntime.isEnabled()).toBe(true)
+    expect(debugRuntime.isEnabled()).toBe(false)
     expect(debugRuntime.activeTuning()).toEqual(DEFAULT_STREAM_DEBUG_TUNING)
     expect(debugRuntime.diagnosticsSnapshot()).toMatchObject({
-      collecting: true,
+      collecting: false,
       panelVisible: false,
-      metrics: { fps: 28 },
-      frames: [{ atMs: 1000, frameMs: 350 }, { atMs: 1008, frameMs: 8 }],
-      summary: { samples: 2, maxFrameMs: 350 },
+      metrics: { fps: null },
+      frames: [],
+      summary: { samples: 0, maxFrameMs: null },
     })
     setup({ enabled: false, collecting: true })
     expect(screen.queryByRole('complementary', { name: en.debugPanelTitle })).toBeNull()
     debugRuntime.edit({ debugEnabled: true })
+    debugRuntime.reportFrame(8, 1016)
+    expect(debugRuntime.diagnosticsSnapshot().summary.samples).toBe(1)
     debugRuntime.edit({ debugEnabled: false })
-    expect(debugRuntime.diagnosticsSnapshot().summary.samples).toBe(2)
-    expect(debugRuntime.isEnabled()).toBe(true)
+    expect(debugRuntime.diagnosticsSnapshot().summary.samples).toBe(0)
+    expect(debugRuntime.isEnabled()).toBe(false)
   })
 
-  it('bounds raw history and exposes it through a disposable diagnostics entry', () => {
-    debugRuntime.syncSettings({ enabled: false, collecting: true, writable: false, dirty: false, status: 'ready' })
+  it('bounds local history during manual debugging without a global probe', () => {
+    debugRuntime.syncSettings({ enabled: true, writable: false, dirty: false, status: 'ready' })
     for (let index = 0; index < 4100; index++) debugRuntime.reportFrame(8, index + 1)
-    const target: Record<string, unknown> = {}
-    const dispose = debugRuntime.exposeDiagnostics(target)
-    const probe = target.__DSH_SMOOTH_STREAM_DIAGNOSTICS__ as { snapshot: () => ReturnType<typeof debugRuntime.diagnosticsSnapshot> }
-    expect(probe.snapshot().frames).toHaveLength(4096)
-    expect(probe.snapshot().frames[0]?.atMs).toBe(5)
+    const snapshot = debugRuntime.diagnosticsSnapshot()
+    expect(snapshot.frames).toHaveLength(4096)
+    expect(snapshot.frames[0]?.atMs).toBe(5)
     debugRuntime.clearFps()
-    expect(probe.snapshot().summary.samples).toBe(4096)
-    dispose()
-    expect(target.__DSH_SMOOTH_STREAM_DIAGNOSTICS__).toBeUndefined()
+    expect(debugRuntime.diagnosticsSnapshot().summary.samples).toBe(4096)
+    expect(globalThis).not.toHaveProperty('__DSH_SMOOTH_STREAM_DIAGNOSTICS__')
   })
 
   it('clears stale measurements whenever diagnostics are toggled or a source stops', () => {

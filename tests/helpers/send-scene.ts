@@ -13,14 +13,12 @@ export async function flushMutations(): Promise<void> {
   await Promise.resolve()
 }
 
-/** Decode the visible box, independently of the overlay's fixed paint bounds. */
-export function visibleFrame(element: Element, frame: Keyframe) {
-  const values = String(frame.clipPath).match(/^inset\(0px ([\d.]+)px ([\d.]+)px 0px round ([\d.]+)px\)$/)
-  if (values === null) throw new Error(`Invalid capsule clip: ${String(frame.clipPath)}`)
+/** Read the actual animated border box rather than a clipping mask. */
+export function visibleFrame(_element: Element, frame: Keyframe) {
   return {
-    width: Number.parseFloat((element as HTMLElement).style.width) - Number(values[1]),
-    height: Number.parseFloat((element as HTMLElement).style.height) - Number(values[2]),
-    radius: Number(values[3]),
+    width: Number.parseFloat(String(frame.width)),
+    height: Number.parseFloat(String(frame.height)),
+    radius: Number.parseFloat(String(frame.borderRadius)),
   }
 }
 
@@ -53,7 +51,7 @@ export function createSendScene(options: SmoothMessageSendOptions = {}) {
     let cancelled = false
     const animation = Object.assign(new EventTarget(), {
       currentTime: 0,
-      startTime: 100,
+      startTime: null,
       effect: { setKeyframes, updateTiming },
       pause: vi.fn(),
       play: vi.fn(),

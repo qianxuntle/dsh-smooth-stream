@@ -79,10 +79,7 @@ export interface StreamSettings {
    * 关闭后，所有渲染职责交还给内置 UI。
    */
   enabled: boolean
-  /**
-   * 此插件是否同时接管会话的底部跟随。关闭后，滚动职责留给
-   * Harness；文本揭示仍会运行。
-   */
+  /** 兼容旧设置协议；会话贴底始终交给 Harness。 */
   controlScroll: boolean
   /**
    * 用于揭示节奏与跟随物理的平滑预设。
@@ -136,7 +133,7 @@ export interface StreamSettings {
 /** 由 Host schema 与客户端兜底逻辑共享的默认值。 */
 export const DEFAULT_STREAM_SETTINGS: StreamSettings = {
   enabled: true,
-  controlScroll: true,
+  controlScroll: false,
   preset: 'silky',
   motionPreference: 'auto',
   thinkAutoExpand: true,
@@ -149,4 +146,3 @@ export const DEFAULT_STREAM_SETTINGS: StreamSettings = {
   debugEnabled: false,
   debugTuning: DEFAULT_STREAM_DEBUG_TUNING,
 }
-
